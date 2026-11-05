@@ -193,6 +193,11 @@ them. Don't redistribute their APK or assets.
 
 ## Credits
 
+- **Chucny** ([github.com/Chucny/translator](https://github.com/Chucny/translator), AGPL-3.0) —
+  the 32-bit→64-bit ARM translator that Windstock 64 runs the game on. Copyright © Chucny.
+  Used with permission; our changes to it are published as a patch. Also credited:
+  ZailoxTT (original runtime code), the Android Open Source Project (guest system libraries)
+  and the Dynarmic contributors (ARM recompiler).
 - [AeonLucid/POGOProtos](https://github.com/AeonLucid/POGOProtos) — protocol definitions (a
   reference; several field numbers were re-checked against the live 0.29 client here)
 - [rastapasta/pokemon-go-mitm](https://github.com/rastapasta/pokemon-go-mitm) — map-object field layout
