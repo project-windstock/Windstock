@@ -566,7 +566,7 @@ def build_get_inventory_response(since_ms=0) -> bytes:
     # is what an unseen entry means, so this adds slots without claiming any of
     # them have been found.
     _seen_counts = {int(_p): (_s, _c) for _p, _s, _c in world.pokedex()}
-    for _pid in range(KANTO_MIN, KANTO_MAX + 1):
+    for _pid in list(range(KANTO_MIN, KANTO_MAX + 1)) + list(_gen2_have()):
         _seen, _caught = _seen_counts.get(_pid, (0, 0))
         items.append(_inventory_item(3, pb.Writer()
                                      .uint(1, _pid).int_(2, _seen)
@@ -600,7 +600,7 @@ ASSET_TS = 1_470_600_000_000        # both must be NON-zero or config-version fa
                                     #  asset digest after we change bundle entries;
                                     #  bumped when we swapped the fake egg for the real
                                     #  151-bundle digest w/ genuine keys, 2026-08-02)
-TEMPLATES_TS = 1_474_600_000_000    # bumped 2026-09-25 (2nd): the phone had cached 1_474_500 WITHOUT
+TEMPLATES_TS = 1_475_500_000_000    # bumped 2026-09-25 (2nd): the phone had cached 1_474_500 WITHOUT
                                     # ITEM_INCENSE_SPICY (154,314 bytes vs 154,358 now), so tapping
                                     # Shiny Incense -> Use did nothing. ANY template change needs a bump.
                                     # (was 1_474_500_000_000: + ITEM_INCENSE_SPICY (Shiny Incense).
@@ -1134,7 +1134,10 @@ def moves_for(pokemon_id, uid):
     except (TypeError, ValueError):
         pick = None
     if pick and pick[0] == pokemon_id:
-        return pick[1], pick[2]
+        q1 = pick[1]
+        if q1 == 231 and pokemon_id != 129:          # power-0 Splash: Gen 2 Water mons had it, hit for 1
+            q1 = 232
+        return q1, pick[2]
     if _gd is None:
         return _MOVE_1, _MOVE_2
     q = _gd.QUICK.get(pokemon_id) or [_MOVE_1]
@@ -1674,10 +1677,14 @@ def parse_encounter_tutorial_complete(msg):
 
 
 def build_encounter_tutorial_complete_response(pokemon_id) -> bytes:
-    """EncounterTutorialCompleteResponse { result=1, pokemon_data=2 }. The chosen
-    starter (Bulbasaur/Charmander/Squirtle, or Pikachu if they walked away) is
-    caught for real: it lands in the collection, the Pokedex, and the type medals,
-    exactly like a normal first catch."""
+    """EncounterTutorialCompleteResponse { result=1, pokemon_data=2,
+    capture_award=3 }. The chosen starter (Bulbasaur/Charmander/Squirtle, or
+    Pikachu if they walked away) is caught for real: it lands in the collection,
+    the Pokedex, and the type medals, exactly like a normal first catch.
+
+    capture_award MUST be sent: without it the client's catch screen fell back to
+    its own numbers and showed +1200 Stardust / +200 candy that never arrived.
+    Now it shows -- and credits -- the same award as any first catch."""
     import world
     pid = int(pokemon_id or 0)
     if pid not in (1, 4, 7, 25):
@@ -1689,10 +1696,15 @@ def build_encounter_tutorial_complete_response(pokemon_id) -> bytes:
     world.add_caught(uid, pid, cp)
     world.pokedex_caught(pid)
     world.bump_type(pid)
-    world.add_xp(_cfg.get("catching", "xp_per_catch", cast=int))
+    award, total_xp = build_capture_award(new_species=True)
+    world.add_xp(total_xp)
+    world.add_candy(pokemon_family(pid),
+                    _candy(_cfg.get("catching", "candy_per_catch", cast=int)))
+    world.add_stardust(_cfg.get("catching", "stardust_per_catch", cast=int))
     return (pb.Writer()
             .uint(1, 1)
             .message(2, build_pokemon_data(pid, uid, cp))
+            .message(3, award)
             .to_bytes())
 
 
@@ -2603,6 +2615,13 @@ def _poke_meta():
                 }
         except Exception:
             pass
+        try:
+            import gen2data as _gg
+            for pid_, v in _gg.SPECIES.items():
+                table[pid_] = {"types": tuple(x for x in (v[1], v[2]) if x), "height": v[9], "weight": v[10],
+                               "height_sd": v[9] * 0.125, "weight_sd": v[10] * 0.125}
+        except Exception:
+            pass
         _POKE_META = table
     return _POKE_META
 
@@ -2798,6 +2817,136 @@ def build_shiny_item_templates():
     settings = (pb.Writer().uint(1, 402).uint(2, 10).uint(3, 9)   # item_id, INCENSE type/cat
                 .message(13, inc).to_bytes())
     return [pb.Writer().string(1, "ITEM_INCENSE_SPICY").message(3, settings).to_bytes()]
+
+
+# Generation 2 (#152-251). Models are converted (work/gen2-extract/convert.py) into pm0152..pm0251 bundles; the game
+# binary is patched so ids above 151 are looked up in the species table (GameMasterData.Get_Pokemon), and every species
+# entry carries the bare number as its template_id (the loader keeps an entry only when template_id == enum name == "152").
+import gen2data as _g2
+if _gd is not None:
+    _g2.install(_gd)
+GEN2_SPECIES = tuple(sorted(_g2.SPECIES))
+
+
+def _gen2_have():
+    """Gen 2 ids whose model bundle is installed (either platform's assets folder)."""
+    return [p for p in GEN2_SPECIES if p not in _g2.NO_MODEL and
+            any(os.path.isfile(os.path.join(d, "pm%04d" % p)) for d in (ASSETS_DIR, ASSETS_DIR_IOS))]
+
+
+def _gen2_launch_species():
+    if os.environ.get("GEN2_ONLY"):
+        return int(os.environ["GEN2_ONLY"])
+    return 0
+
+
+GEN2_NOW = _gen2_launch_species()      # nonzero = a test pin: every Gen 2 spawn is this species
+
+
+def gen2_ready():
+    """True while Gen 2 model bundles are installed."""
+    return bool(GEN2_NOW) or bool(_gen2_have())
+
+
+def gen2_pick(rnd):
+    """A Gen 2 species for a wild spawn: weighted (first stages common, evolutions rarer, legendaries never)."""
+    if GEN2_NOW:
+        return GEN2_NOW
+    have = _gen2_have()
+    w = [_g2.spawn_weight(p) for p in have]
+    tot = sum(w)
+    if tot <= 0:
+        return 152
+    x = rnd.random() * tot
+    for p, wt in zip(have, w):
+        x -= wt
+        if x <= 0:
+            return p
+    return have[-1]
+
+
+_GEN2_SIZES = None
+
+
+def _gen2_mesh_height(pid):
+    """Height of the converted model in its own units (work/server/gen2_sizes.json); the pokedex height as a fallback."""
+    global _GEN2_SIZES
+    if _GEN2_SIZES is None:
+        try:
+            with open(os.path.join(_HERE, "gen2_sizes.json")) as fh:
+                _GEN2_SIZES = {int(k): v for k, v in _json.load(fh).items()}
+        except (OSError, ValueError):
+            _GEN2_SIZES = {}
+    return _GEN2_SIZES.get(pid) or _g2.SPECIES[pid][9]
+
+
+def gen2_visual_height(pid):
+    """How tall the model should look on screen: Bulbasaur-sized (0.78) for a 0.7 m Pokemon, compressing the big ones."""
+    h = _g2.SPECIES[pid][9]
+    return max(0.45, min(2.2, 0.78 * (h / 0.7) ** 0.5))
+
+
+def build_gen2_templates(master):
+    """POKEMON_SETTINGS for every Gen 2 species: Bulbasaur's template (same schema as the 2016 master) with species,
+    types, stats, moves, size, family and evolution swapped. template_id = the bare number (see above)."""
+    base = None
+    for t in pb.get_all(master, 2):
+        td = pb.decode(t)
+        if pb.get(td, 1, pb.WT_LEN) == b"V0001_POKEMON_BULBASAUR":
+            base = pb.decode(pb.get(td, 2, pb.WT_LEN))
+            break
+    if base is None:
+        return []
+    out = []
+    for pid in GEN2_SPECIES:
+        name, t1, t2, hp, a, d, sa, sd, sp, h, wkg, evo = _g2.SPECIES[pid]
+        atk, dfn, sta = _g2.stats(pid)
+        q, c = _g2.movesets(pid)
+        vis = gen2_visual_height(pid)
+        scale = vis / max(0.05, _gen2_mesh_height(pid))
+        k = vis / 0.78                                              # camera / hit cylinder grow with the model
+        wr = pb.Writer()
+        for f in base:
+            n, wt, v = f["field"], f["wire"], f["value"]
+            if n == 1:
+                wr.uint(1, pid)
+            elif n == 3:
+                wr.float_(3, scale)                                 # model_scale
+            elif n == 4:
+                wr.uint(4, t1)
+            elif n == 5:
+                if t2:
+                    wr.uint(5, t2)
+            elif n == 6:                                            # camera: disk radius, cylinder radius, cylinder height, shoulder
+                wr.message(6, pb.Writer().float_(1, 0.5723 * k).float_(2, 0.3815 * k).float_(3, 0.763 * k).float_(5, 0.5))
+            elif n == 8:
+                wr.message(8, pb.Writer().uint(1, sta).uint(2, atk).uint(3, dfn))
+            elif n == 9:
+                wr.packed_varints(9, q)                             # quick moves
+            elif n == 10:
+                wr.bytes_(10, bytes(c))                             # charged moves (ids < 128)
+            elif n == 12:
+                if evo:
+                    wr.packed_varints(12, evo)
+            elif n == 15:
+                wr.float_(15, h)
+            elif n == 16:
+                wr.float_(16, wkg)
+            elif n == 18:
+                wr.float_(18, h * 0.125)
+            elif n == 19:
+                wr.float_(19, wkg * 0.125)
+            elif n == 21:
+                wr.uint(21, _g2.family(pid))                        # family id
+            elif n == 22:
+                if evo:
+                    wr.uint(22, 25 if _g2.stage(pid) == 0 else 100)  # candy to evolve
+            else:
+                wr.raw(pb._tag(n, wt) + (pb.varint(len(v)) + v if wt == pb.WT_LEN else
+                       pb.varint(v) if wt == pb.WT_VARINT else
+                       (v.to_bytes(8 if wt == pb.WT_64 else 4, "little"))))
+        out.append(pb.Writer().string(1, "%d" % pid).message(2, wr).to_bytes())
+    return out
 
 
 def build_custom_badge_templates():
@@ -3312,6 +3461,9 @@ def build_start_gym_battle_response(gym_id, attacker_uids, defender_uid, now_ms)
         return pb.Writer().uint(1, 5).to_bytes()               # GYM_EMPTY
     defender = next((m for m in members if m["uid"] == defender_uid),
                     max(members, key=lambda m: m.get("cp", 0)))
+    import gymv2
+    if gymv2.on() and world.gym_team(gym_id) == world.my_team():
+        return pb.Writer().uint(1, 4).to_bytes()   # gym v2: no training, feed instead
     # A Pokemon defending the gym cannot also attack it. Allowing that gave both
     # participants the SAME ActivePokemonId, so the client could not tell the two
     # sides apart -- it quietly restarted the battle under a fresh id, and every
@@ -3350,14 +3502,6 @@ def build_start_gym_battle_response(gym_id, attacker_uids, defender_uid, now_ms)
     is_raid = bool(defender.get("raid"))
     bid = "B%x%04x" % (now_ms, (defender["uid"] ^ atk["uid"]) & 0xFFFF)
     dhp, dmax = _defender_hp(defender)
-    if is_raid:
-        # Multiplayer raid: the boss has ONE shared HP pool (scaled up so it takes a
-        # group), and you join the fight at whatever HP the others have left it on.
-        dmax = max(1, int(dhp * _cfg.get("raids", "boss_hp_multiplier", cast=float)))
-        boss = world.raid_boss_state(gym_id, dmax, now_ms)
-        if boss["hp"] <= 0:
-            return pb.Writer().uint(1, 5).to_bytes()           # GYM_EMPTY: boss down, respawning
-        dhp = boss["hp"]
     # Your Pokemon carries the damage it took in the last fight. Reporting its max
     # here is what made the bar wrong: a half-dead attacker opened FULL and then
     # dropped a chunk on the first tap.
@@ -3459,29 +3603,6 @@ def build_start_gym_battle_response(gym_id, attacker_uids, defender_uid, now_ms)
             .message(6, log)
             .message(7, me)                                    # attacker
             .to_bytes())
-
-
-def _raid_drop(b, now_ms, username=None):
-    """Put the defeated raid boss on the map at a trainer's feet, catchable. In a
-    group raid this runs once per rewarded trainer, each at their own position."""
-    import world
-    username = username or world.current().username
-    loc = world.player_location(username)
-    if not loc or not (abs(loc[0]) > 1e-6 or abs(loc[1]) > 1e-6):
-        return None
-    lat, lng = loc
-    # a couple of metres away so it isn't inside the avatar
-    lat += 0.00002
-    uh = 0
-    for ch in username:                              # per-trainer id: same ms, different drops
-        uh = (uh * 31 + ord(ch)) & 0xFFFFFFFF
-    eid = (now_ms ^ b["defender"] ^ (uh << 24) ^ 0x5A1DD40D) & ((1 << 62) - 1)
-    sid = _hex_id((eid, "raid"), 11)
-    expires = now_ms + int(_cfg.get("raids", "catch_minutes", cast=float) * 60 * 1000)
-    world.remember_spawn(eid, b["def_pid"], lat, lng, b["def_cp"], sid, expires)
-    world.add_bonus_spawn(username, eid, b["def_pid"],
-                          b["def_cp"], lat, lng, expires)
-    return eid
 
 
 def parse_attack_gym(msg):
@@ -3661,24 +3782,12 @@ def build_attack_gym_response(gym_id, battle_id, actions, now_ms, last_seen=0) -
         rb = _battle_damage(b["def_pid"], b["defender"], b["def_cp"],
                             b["atk_pid"], b["attacker"], b["atk_cp"], dq, dt, at)
         back = rb if rb is not None else max(1, round(dmg_back * _hit_mult(dq, dt, at)))
-        if b.get("raid"):
-            # A raid boss is tuned for a GROUP: huge shared HP, but its counter-attack
-            # is scaled down -- at full strength a CP 9999 boss one-shots anything a
-            # normal trainer owns (measured: CP 882 Hypno, 67 HP, gone in two hits).
-            back = max(1, int(round(back * _cfg.get(
-                "raids", "boss_damage_multiplier", cast=float))))
         return {"aq": aq, "ac": ac, "dq": dq,
                 "quick": rq if rq is not None else max(1, round(dmg_atk * _hit_mult(aq, at, dt))),
                 "special": rs if rs is not None else max(1, round(
                     dmg_special * _hit_mult(ac, at, dt) * pow_factor)),
                 "back": back}
 
-    # Multiplayer raid: start from the SHARED boss HP, so the bar includes every hit
-    # the other trainers landed since our last request.
-    raid_start_hp = None
-    if b.get("raid"):
-        b["def_hp"] = world.raid_boss_state(gym_id, b["def_max"], now_ms)["hp"]
-        raid_start_hp = b["def_hp"]
 
     log_actions = []
     pr = _pair()
@@ -3743,27 +3852,28 @@ def build_attack_gym_response(gym_id, battle_id, actions, now_ms, last_seen=0) -
         """The defender fainted at t: this battle is won. Returns the state."""
         log_actions.append(_action(BA_FAINT, t, 0, FOE, FOE, b["defender"], b["defender"]))
         plan[:] = [p for p in plan if p["done"]]      # its queued swings never happen
-        if b.get("raid"):
-            win_xp = _cfg.get("battles", "raid_xp", cast=int)
-            # Beating the boss doesn't take the gym; the catchable drops were handed
-            # out when the shared HP hit 0.
-            world.add_xp(win_xp)
-            world.bump("battle_attack_won")
-            world.bump("battle_attack_total")
-            log_actions.append(_end_action(BA_VICTORY, t, _results(0, _xp(win_xp), 0)))
-            return BS_VICTORY
-        dp = world.prestige_for_defeat(b["atk_cp"], b["def_cp"])
-        dp = int(dp * _cfg.get("gyms", "prestige_gain_mult" if b.get("friendly")
-                               else "prestige_loss_mult", cast=float))
-        signed = dp if b.get("friendly") else -dp
+        import gymv2
+        if gymv2.on():
+            # Gym v2: no prestige. The beaten defender loses motivation, and one
+            # beaten at 0 goes home (gymv2.on_defender_beaten); the gym is neutral
+            # once nobody is left.
+            signed = 0
+            world.reset_gym_hp(gym_id, b["defender"])
+            gone = gymv2.on_defender_beaten(gym_id, b["defender"], world.current().username, now_ms)
+            b["gym_result"] = (world.gym_prestige(gym_id), world.gym_level(gym_id), int(gone))
+        else:
+            dp = world.prestige_for_defeat(b["atk_cp"], b["def_cp"])
+            dp = int(dp * _cfg.get("gyms", "prestige_gain_mult" if b.get("friendly")
+                                   else "prestige_loss_mult", cast=float))
+            signed = dp if b.get("friendly") else -dp
+            # The prestige: training raises the gym, attacking drains it, and at 0
+            # add_prestige() sends everyone home so the winner can claim it. A defender
+            # that is knocked out but keeps its slot is back at full health next fight
+            # (it used to keep the 0 and face the next challenger on 1 HP).
+            world.reset_gym_hp(gym_id, b["defender"])
+            newp, lvl, ejected = world.add_prestige(gym_id, signed)
+            b["gym_result"] = (newp, lvl, len(ejected))
         b["prestige_delta"] = signed
-        # The prestige: training raises the gym, attacking drains it, and at 0
-        # add_prestige() sends everyone home so the winner can claim it. A defender
-        # that is knocked out but keeps its slot is back at full health next fight
-        # (it used to keep the 0 and face the next challenger on 1 HP).
-        world.reset_gym_hp(gym_id, b["defender"])
-        newp, lvl, ejected = world.add_prestige(gym_id, signed)
-        b["gym_result"] = (newp, lvl, len(ejected))
         b["beaten"].append(b["defender"])
         still = {m["uid"] for m in world.gym_members(gym_id)}
         # Never chain into a defender that shares an id with one of your own team:
@@ -3779,9 +3889,7 @@ def build_attack_gym_response(gym_id, battle_id, actions, now_ms, last_seen=0) -
             xp += _cfg.get("battles", "gym_win_xp", cast=int)
         world.add_xp(xp)
         if nxt is None:
-            _coins = _cfg.get("gyms", "battle_win_coins", cast=int)
-            if _coins > 0:
-                world.add_coins(_coins)
+            world.battle_win_coins()
             # Ace Trainer (training your own team's gym) vs Battle Girl (taking
             # someone else's) -- scored from the REAL relationship.
             if b.get("friendly"):
@@ -3903,23 +4011,6 @@ def build_attack_gym_response(gym_id, battle_id, actions, now_ms, last_seen=0) -
             state = _defender_down(start + dwe)
 
     t = tail if tail is not None else cursor
-    if raid_start_hp is not None:
-        # Bank this request's damage into the shared pool; the pool's answer is the
-        # boss's real HP (someone else may have finished it meanwhile).
-        me_name = b.get("player") or world.current().username
-        dealt = max(0, raid_start_hp - max(0, b["def_hp"]))
-        left, felled, group = world.raid_hit(
-            gym_id, me_name, dealt, now_ms,
-            _cfg.get("raids", "respawn_minutes", cast=float) * 60 * 1000)
-        b["def_hp"] = left
-        if felled:
-            need = b["def_max"] * _cfg.get("raids", "min_damage_percent", cast=float) / 100.0
-            for who_, dmg in group.items():
-                if dmg >= need:
-                    _raid_drop(b, now_ms, who_)
-        if state == BS_ACTIVE and b["def_hp"] <= 0:
-            state = _defender_down(t)
-
     # Send the defender's upcoming swings (each once) so the client can play them.
     if state == BS_ACTIVE:
         for p in plan:
@@ -4130,7 +4221,9 @@ def build_fort_deploy_response(fort_id, uid, lat, lng, now_ms) -> bytes:
     ok, why = world.deploy(fort_id, uid)
     if not ok:
         code = {"already deployed": 2, "held by another team": 3, "gym full": 4,
-                "no team": 6}.get(why, 5)
+                "no team": 6,
+                # gym v2 refusals have no 0.35 code; FORT_IS_FULL is the closest
+                "same species": 4, "too many gyms": 4}.get(why, 5)
         return pb.Writer().uint(1, code).to_bytes()
     c = world.get_caught(uid) or {"pokemon_id": 1, "cp": 100}
     world.bump("pokemon_deployed")
@@ -4760,6 +4853,10 @@ def _pick_species_any(rnd, cfg=None, lat=None, lng=None, park=False):
         return _FORCE_POKEMON
     c = cfg or _event_cfg()
     m = c.get("species_mode", "all")
+    if m == "all" and gen2_ready():
+        gs = float(_cfg.get("spawns", "gen2_share", cast=float) or 0)
+        if gs > 0 and rnd.random() < gs:
+            return gen2_pick(rnd)
     # Spotlight Hour / Community Day: boost_share of ALL spawns are the featured species,
     # whatever the biome (boost_mult alone only helps where the biome already had it).
     share = float(c.get("boost_share") or 0)
@@ -4777,11 +4874,13 @@ def _pick_species_any(rnd, cfg=None, lat=None, lng=None, park=False):
             now = int(time.time() * 1000)
             # NEST: parks spawn mostly one species, rotating on a cycle -- where
             # the real game put its nests.
-            if park and _cfg.get("spawns", "nests", cast=bool):
-                nlat, nlng = park if isinstance(park, tuple) else (lat, lng)
-                nest = _bio.park_nest_species(
-                    nlat, nlng, now, _cfg.get("spawns", "nest_rotation_days", cast=int),
-                    _cfg.get("spawns", "park_nest_share", cast=float))
+            if _cfg.get("spawns", "nests", cast=bool):
+                # Inside a real park outline (parks.py) the spawn rolls that
+                # park's species; without park data, near a park-named stop.
+                import nests as _nests
+                nest = _nests.species_at(
+                    lat, lng, park if isinstance(park, tuple) else
+                    ((lat, lng) if park else None), now)
                 if nest and rnd.random() < _cfg.get("spawns", "nest_chance", cast=float):
                     return int(nest)
             # The older model: whole ~3 km regions as nests. Off by default.
@@ -5043,7 +5142,9 @@ def _incense_spawns(lat, lng, now):
             pid = _pick_species(r, _ev, dl, dn)
             cp = _pick_cp(r, _ev, pid)
             if item != ITEM_INCENSE:
-                _shiny.set_rate(eid, _cfg.get("shiny", "incense_spawn_rate", cast=float))
+                # never worse than an ordinary spawn (charm / event bonus included)
+                _shiny.set_rate(eid, max(_cfg.get("shiny", "incense_spawn_rate", cast=float),
+                                         _shiny.effective_rate()))
             sid = _hex_id((eid, "inc"), 11)
             _world.remember_spawn(eid, pid, dl, dn, cp, sid, gone)
             s = {"born": born, "eid": eid, "pid": pid, "cp": cp,
@@ -5622,6 +5723,8 @@ def build_download_item_templates_response(templates=None) -> bytes:
                 for t in build_custom_badge_templates():  # our medals' targets
                     w.message(2, t)
                 for t in build_shiny_item_templates():    # Shiny Incense's Item (402)
+                    w.message(2, t)
+                for t in build_gen2_templates(d):         # Gen 2 test species (#152)
                     w.message(2, t)
                 _GAME_MASTER = w.to_bytes()
             except OSError:

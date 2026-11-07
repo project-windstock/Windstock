@@ -189,6 +189,11 @@ _DEX = [""] + (
     "Magmar Pinsir Tauros Magikarp Gyarados Lapras Ditto Eevee Vaporeon Jolteon Flareon Porygon "
     "Omanyte Omastar Kabuto Kabutops Aerodactyl Snorlax Articuno Zapdos Moltres Dratini Dragonair "
     "Dragonite Mewtwo Mew".split())
+try:                                    # Gen 2 names (#152-251) for the radar
+    import gen2data as _g2d
+    _DEX += [_g2d.SPECIES[i][0] if i in _g2d.SPECIES else "" for i in range(152, 252)]
+except Exception:
+    pass
 
 
 def _json(obj, code=200):
