@@ -32,7 +32,7 @@ PORT = int(os.environ.get("PORT", "443"))
 BIND = os.environ.get("BIND", "0.0.0.0")
 
 
-_QUIET = {"/research/ping", "/research/state", "/shiny/state", "/shiny/gps", "/windstock/players", "/windstock/events"}
+_QUIET = {"/research/ping", "/friends/state", "/research/state", "/shiny/state", "/shiny/gps", "/windstock/players", "/windstock/events"}
 
 
 def log(msg):
@@ -184,6 +184,11 @@ class Handler(BaseHTTPRequestHandler):
                 import shiny
                 status, headers, out = shiny.handle(method, path, query, self.headers,
                                                     body, log, client_ip)
+            elif path.startswith("/friends"):
+                # The windstock tweak's FRIENDS tab on the trainer profile.
+                import friends
+                status, headers, out = friends.handle(method, path, query, self.headers,
+                                                      body, log, client_ip)
             elif path.startswith("/research"):
                 # The windstock tweak's Research screens (binoculars button on the map).
                 import research
@@ -199,11 +204,11 @@ class Handler(BaseHTTPRequestHandler):
                 import weather
                 status, headers, out = weather.handle(method, path, query, self.headers,
                                                       body, log, client_ip)
-            elif path.startswith("/raid"):
-                # The windstock tweak's raid screens (lobby / HUD / results).
-                import raidlobby
-                status, headers, out = raidlobby.handle(method, path, query, self.headers,
-                                                        body, log, client_ip)
+            elif path.startswith("/gym/"):
+                # The tweak's gym-v2 screen: motivation, berries, gym spins, badges.
+                import gymv2
+                status, headers, out = gymv2.handle(method, path, query, self.headers,
+                                                    body, log, client_ip)
             elif "niantic" in host or path.startswith("/plfe"):
                 status, headers, out = rpc.handle(method, path, query,
                                                   self.headers, body, log)

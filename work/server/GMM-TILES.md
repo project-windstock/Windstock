@@ -149,3 +149,24 @@ retries a *failed* fetch forever but accepts and caches an *empty* tile, so the
 map settles instead of hammering. It draws no roads either way.
 
 Captures land in `data/gmm_captures/` (cap 200, `GMM_CAPTURE=0` to disable).
+
+## Recolouring live tiles (2026-10-12) — `gmm.recolor`
+
+Google answers with real tiles now, and they decode fully (crypt verified on
+3,100 live tiles). Cities like Santa Monica drew as one big park because ~2023
+Google added a whole-tile "vegetation cover" area, fill `#D3F8E2`, over
+built-up land; modern Maps shows it faintly, the 2016 client paints it solid.
+Parks proper are `#C3F1D5` and are left alone.
+
+The launchers now send `/glm/mmap` to the server on the phone (or the Online
+tunnel, which answers it locally): `gmm.proxy` fetches from Google, swaps
+`#D3F8E2` -> `#F8F7F7` in each tile's style table (`RECOLOR`), re-deflates and
+re-encrypts with the tile's own session/cookie, and fixes the framing lengths.
+Anything that doesn't parse exactly is passed through untouched. ~0.15 s per
+25-tile batch on a Mac. `GMM_PROXY=0` restores the old empty-200 stub.
+Launcher switches: iOS `LauncherPrefs.recolorMapTiles`, Android
+`LauncherPrefs.recolorMapTiles` (both default on, skipped in Remote mode).
+
+Response framing: u16 version, then blocks of u8 tag + u32 BE length + data;
+tag 0x6C is the MapTileResponseProto. Style flags: &1 fills, &2 strokes
+(ARGB, width, ndash, dashes u16, flags), &4 text (14 B), &8 11 B, &0x10 7 B.

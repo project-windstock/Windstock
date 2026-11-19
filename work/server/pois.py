@@ -63,6 +63,29 @@ def is_park(name):
     return bool(_PARK_END.search(name) or _PARK_ANY.search(name))
 
 
+def _in_park(f):
+    """Inside a real park outline where park packs cover the map (parks.py),
+    else the guess from the name."""
+    try:
+        import parks
+        lat, lng = float(f["lat"]), float(f["lng"])
+        if parks.covered(lat, lng):
+            return parks.park_at(lat, lng) is not None
+    except Exception:
+        pass
+    return is_park(f.get("name", ""))
+
+
+def _parks_key():
+    """Changes when a park pack is added or replaced: the park flags (and the
+    gyms that follow them) are re-worked out cell by cell."""
+    try:
+        import parks
+        return tuple((p, os.path.getmtime(p)) for p in parks.paths())
+    except Exception:
+        return ()
+
+
 def _h(s):
     return int(hashlib.md5(str(s).encode()).hexdigest()[:12], 16)
 
@@ -144,6 +167,10 @@ def rebalance(cell_id, bucket, stops_per_gym=None, density=None):
     gyms = {g["id"] for g in rank[:want]}
     for g in out:
         g["kind"] = "gym" if g["id"] in gyms else "stop"
+        # Which stops exist and which are gyms stay on the NAME rule above, so
+        # park outlines never move a live gym (and its defenders). The flag
+        # itself -- park spawn points, nest list -- follows the real outline.
+        g["park"] = _in_park(g)
     return out
 
 
@@ -255,7 +282,7 @@ def forts_by_cell():
     is one indexed query -- the only way callers use this."""
     if _use_db():
         import worlddb
-        key = (tuple(worlddb.paths()), _stops_per_gym(), _density())
+        key = (tuple(worlddb.paths()), _stops_per_gym(), _density(), _parks_key())
         with _lock:
             if _db_view["key"] != key:
                 _db_view["key"] = key
@@ -289,10 +316,31 @@ def forts_by_cell():
                     continue
             _cache["by_cell"] = idx
             _freeze()
+        pk = _parks_key()
         if _cache["view"] is None or _cache["view"]._inner is not _cache["by_cell"] \
-                or _cache["view"]._per != per or _cache["view"]._density != dens:
+                or _cache["view"]._per != per or _cache["view"]._density != dens \
+                or getattr(_cache["view"], "_parks", None) != pk:
             _cache["view"] = _Balanced(_cache["by_cell"], per, dens)
+            _cache["view"]._parks = pk
         return _cache["view"]
+
+
+def fort_count_under(cell_id):
+    """Raw (unthinned) fort count inside an S2 cell above level 15 -- how built-up
+    a place is. biomes.py uses it to tell a downtown from a park."""
+    if _use_db():
+        import worlddb
+        return worlddb.fort_count_under(cell_id)
+    import s2sphere
+    forts_by_cell()                                 # build the raw index once
+    with _lock:
+        idx = _cache["by_cell"] or {}
+        c = s2sphere.CellId(int(cell_id))
+        it, end, n = c.child_begin(15), c.child_end(15), 0
+        while it != end:
+            n += len(idx.get(it.id()) or ())
+            it = it.next()
+        return n
 
 
 def near(lat, lng):

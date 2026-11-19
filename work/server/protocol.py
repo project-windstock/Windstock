@@ -1229,7 +1229,28 @@ def current_hp(c):
 EGG_TIERS = (2.0, 5.0, 10.0)
 
 
+# The 2016 egg chart ("Pogo in 2016" PDF, Eggs & items), as it stood at the end of
+# 2016: Pidgey and Rattata left eggs and Eevee moved to 5 km only (Nov 3, 2016);
+# regionals (Farfetch'd, Kangaskhan, Mr. Mime, Tauros) never hatched out of eggs.
+EGG_POOLS_2016 = {
+    2.0: [1, 4, 7, 10, 13, 21, 25, 35, 39, 41, 74, 129],
+    5.0: [23, 27, 29, 32, 37, 43, 46, 48, 50, 52, 54, 56, 58, 60, 63, 66, 69, 72, 77, 79,
+          81, 84, 86, 88, 90, 92, 96, 98, 100, 102, 104, 108, 109, 111, 114, 116, 118, 120, 133],
+    10.0: [95, 106, 107, 113, 123, 124, 125, 126, 127, 131, 137, 138, 140, 142, 143, 147],
+}
+# Gen 2 babies (Dec 12, 2016): only while Gen 2 is switched on and their models exist.
+EGG_BABIES_2016 = {2.0: [173, 174], 5.0: [172, 175], 10.0: [238, 239, 240]}
+
+
 def _egg_species_pools():
+    if _cfg.get("spawns", "realistic_2016", cast=bool):
+        have = set(_gen2_have())
+        return {t: list(v) + [b for b in EGG_BABIES_2016[t] if b in have]
+                for t, v in EGG_POOLS_2016.items()}
+    return _egg_species_pools_derived()
+
+
+def _egg_species_pools_derived():
     """Split the (non-legendary) Kanto species into 2/5/10 km tiers by how strong
     they can get. Deriving it from the game master's own base stats beats
     inventing an egg chart, and it gives the right feel: commons at 2 km, the
@@ -1706,6 +1727,63 @@ def build_encounter_tutorial_complete_response(pokemon_id) -> bytes:
             .message(2, build_pokemon_data(pid, uid, cp))
             .message(3, award)
             .to_bytes())
+
+
+_ENCOUNTER_RATES = None
+
+
+def encounter_rates(pokemon_id):
+    """(base_capture_rate, base_flee_rate) from the game master's EncounterSettings
+    (PokemonSettings field 7: 1 = capture, 2 = flee) -- Pidgey 0.40 / 0.20, Abra
+    0.40 / 0.99, legendaries 0. None for a species the file doesn't have."""
+    global _ENCOUNTER_RATES
+    if _ENCOUNTER_RATES is None:
+        table = {}
+        try:
+            import struct as _st
+            with open(os.path.join(_HERE, "game_master.bin"), "rb") as fh:
+                data = fh.read()
+            f32 = lambda v: _st.unpack("<f", _st.pack("<I", int(v or 0)))[0]
+            for t in pb.get_all(pb.decode(data), 2):
+                ps = pb.get(pb.decode(t), 2, pb.WT_LEN)
+                if not ps:
+                    continue
+                p = pb.decode(ps)
+                pid = pb.get(p, 1, pb.WT_VARINT)
+                enc = pb.get(p, 7, pb.WT_LEN)
+                if pid and enc:
+                    e = pb.decode(enc)
+                    table[int(pid)] = (f32(pb.get(e, 1, pb.WT_32)), f32(pb.get(e, 2, pb.WT_32)))
+        except Exception:
+            pass
+        _ENCOUNTER_RATES = table
+    return _ENCOUNTER_RATES.get(int(pokemon_id))
+
+
+def catch_chance_2016(pokemon_id, cp, ball_id, reticle, berry_mult, spin=0.0, hit_position=None, uid=None):
+    """The 2016 catch formula ("Pogo in 2016" PDF, Catching; GamePress's Grand
+    Unified Catch Theory): base = base_capture_rate / (2 x CPM), then
+    1 - (1 - base) ^ (ball x berry x curve x throw x medal). Great 1.5, Ultra 2,
+    Razz 1.5, curve 1.7, throw 1..2 by ring size (in the ring only)."""
+    rates = encounter_rates(pokemon_id)
+    if not rates or rates[0] <= 0:
+        return None
+    a, d, st = _ivs(uid) if uid else (7, 7, 7)
+    cpm = max(0.094, float(cpm_for(pokemon_id, cp, a, d, st) or 0.5))
+    base = min(1.0, rates[0] / (2.0 * cpm))
+    _bm = _cfg.get("catching", "ball_mult") or {}
+    try:
+        mult = float(_bm.get(str(int(ball_id)), {1: 1.0, 2: 1.5, 3: 2.0}.get(int(ball_id), 1.0)))
+    except (TypeError, ValueError):
+        mult = 1.0
+    mult *= max(1.0, float(berry_mult or 1.0))
+    if float(spin or 0) >= 0.5:
+        mult *= 1.7
+    if throw_accuracy_ok(hit_position):
+        # normalized_reticle_size is already the 2016 throw multiplier: 1.0 for the
+        # biggest ring up to ~2.0 for the smallest (Nice 1.0, Great 1.3, Excellent 1.7).
+        mult *= max(1.0, min(2.0, float(reticle or 0)))
+    return max(0.0, min(1.0, 1.0 - (1.0 - base) ** mult))
 
 
 def catch_chance(pokemon_id, cp, ball_id, reticle, berry_mult, hit_position=None):
@@ -2444,9 +2522,14 @@ def build_catch_pokemon_response(encounter_id, pokeball, hit, now_ms,
     # Fast catching: no break-outs and no fleeing, so an encounter is one throw
     # instead of three or four. Together with the capture_probability of 1.0 the
     # ball settles on the first wobble, which is where the rest of the time goes.
-    chance = 2.0 if fast_catch() else catch_chance(s["pokemon_id"], s["cp"],
-                                                   pokeball, reticle, mult,
-                                                   hit_position)
+    chance = None
+    if not fast_catch() and _cfg.get("catching", "formula_2016", cast=bool):
+        chance = catch_chance_2016(s["pokemon_id"], s["cp"], pokeball, reticle, mult,
+                                   spin, hit_position, s.get("uid") or encounter_id)
+    if chance is None:
+        chance = 2.0 if fast_catch() else catch_chance(s["pokemon_id"], s["cp"],
+                                                       pokeball, reticle, mult,
+                                                       hit_position)
     # Mix the seed properly. `encounter_id ^ now_ms` looks random but both values
     # climb together, so their low bits cancel and successive throws came out
     # correlated -- the flee roll never fired once in 64 break-outs.
@@ -2458,6 +2541,13 @@ def build_catch_pokemon_response(encounter_id, pokeball, hit, now_ms,
         world.berry_mult(encounter_id, consume=True)      # the berry is used up
         miss = _escape_miss_percent(roll, chance)         # how long the ball wobbles first
         flee = _cfg.get("catching", "flee_chance", cast=float) / max(1.0, mult)
+        if _cfg.get("catching", "formula_2016", cast=bool):
+            # 2016: the species' own base flee rate after every break-out (5-20%
+            # for most, 20% Pidgey/Rattata/Zubat, 99% Abra); berries and balls
+            # don't change it.
+            _r = encounter_rates(s["pokemon_id"])
+            if _r and _r[1] > 0:
+                flee = _r[1]
         if rnd.random() < flee:
             world.remove_spawn(encounter_id)              # gone for good
             world.mark_despawned(encounter_id, max(_window(now_ms)[1], int(s.get("expires_ms", 0) or 0)))
@@ -2828,8 +2918,20 @@ if _gd is not None:
 GEN2_SPECIES = tuple(sorted(_g2.SPECIES))
 
 
+def gen2_enabled():
+    """spawns.gen2_enabled (default off): Gen 2 is experimental, so a server only
+    shows it when the owner switches it on."""
+    try:
+        return bool(_cfg.get("spawns", "gen2_enabled", cast=bool))
+    except Exception:
+        return False
+
+
 def _gen2_have():
-    """Gen 2 ids whose model bundle is installed (either platform's assets folder)."""
+    """Gen 2 ids whose model bundle is installed (either platform's assets folder),
+    or none while Gen 2 is switched off."""
+    if not gen2_enabled():
+        return []
     return [p for p in GEN2_SPECIES if p not in _g2.NO_MODEL and
             any(os.path.isfile(os.path.join(d, "pm%04d" % p)) for d in (ASSETS_DIR, ASSETS_DIR_IOS))]
 
@@ -2845,7 +2947,7 @@ GEN2_NOW = _gen2_launch_species()      # nonzero = a test pin: every Gen 2 spawn
 
 def gen2_ready():
     """True while Gen 2 model bundles are installed."""
-    return bool(GEN2_NOW) or bool(_gen2_have())
+    return gen2_enabled() and (bool(GEN2_NOW) or bool(_gen2_have()))
 
 
 def gen2_pick(rnd):
@@ -3862,7 +3964,7 @@ def build_attack_gym_response(gym_id, battle_id, actions, now_ms, last_seen=0) -
             gone = gymv2.on_defender_beaten(gym_id, b["defender"], world.current().username, now_ms)
             b["gym_result"] = (world.gym_prestige(gym_id), world.gym_level(gym_id), int(gone))
         else:
-            dp = world.prestige_for_defeat(b["atk_cp"], b["def_cp"])
+            dp = world.prestige_for_defeat(b["atk_cp"], b["def_cp"], bool(b.get("friendly")))
             dp = int(dp * _cfg.get("gyms", "prestige_gain_mult" if b.get("friendly")
                                    else "prestige_loss_mult", cast=float))
             signed = dp if b.get("friendly") else -dp
@@ -3884,9 +3986,21 @@ def build_attack_gym_response(gym_id, battle_id, actions, now_ms, last_seen=0) -
                     if u not in b["beaten"] and u in still and u not in mine), None)
         # 2016 XP: each defender beaten pays train_xp (own team) or battle_xp,
         # and knocking out the last one of an enemy gym adds gym_win_xp.
-        xp = _cfg.get("battles", "train_xp" if b.get("friendly") else "battle_xp", cast=int)
+        if b.get("friendly"):
+            xp = (world.training_xp(b["atk_cp"], b["def_cp"])
+                   if _cfg.get("battles", "train_xp_2016", cast=bool)
+                   else _cfg.get("battles", "train_xp", cast=int))
+        else:
+            xp = _cfg.get("battles", "battle_xp", cast=int)
         if nxt is None and not b.get("friendly"):
             xp += _cfg.get("battles", "gym_win_xp", cast=int)
+            # Beating every defender drains another 1,000 prestige (2016, after Nov 7).
+            if not gymv2.on() and world.gym_prestige(gym_id) > 0:
+                bonus = -int(world.GYM_CLEAR_BONUS * _cfg.get("gyms", "prestige_loss_mult", cast=float))
+                newp, lvl, ejected = world.add_prestige(gym_id, bonus)
+                b["gym_result"] = (newp, lvl, b["gym_result"][2] + len(ejected))
+                signed += bonus
+                b["prestige_delta"] = signed
         world.add_xp(xp)
         if nxt is None:
             world.battle_win_coins()
@@ -4258,33 +4372,57 @@ def parse_level_up_rewards(msg):
     return pb.get(pb.decode(msg), 1, pb.WT_VARINT) or 0
 
 
+# The 2016 level-up rewards ("Pogo in 2016" PDF, Level rewards; Pokemon GO Hub's
+# July 2016 table). Per level: [(item, count), ...]. Levels 21-24, 26-29, 31-34 and
+# 36-39 repeat their row.
+_PB, _GB, _UB = 1, 2, 3
+_POT, _SP, _HP, _MP, _REV, _MR, _RB = 101, 102, 103, 104, 201, 202, 701
+_PREMIUM = lambda n: [(401, n), (301, n), (902, n), (501, n)]
+LEVEL_REWARDS_2016 = {
+    2: [(_PB, 15)], 3: [(_PB, 15)], 4: [(_PB, 15)],
+    5: [(_PB, 20), (_POT, 20), (_REV, 10), (401, 1)],
+    6: [(_PB, 15), (_POT, 10), (_REV, 5), (902, 1)],
+    7: [(_PB, 15), (_POT, 10), (_REV, 5), (401, 1)],
+    8: [(_PB, 15), (_POT, 10), (_REV, 5), (_RB, 10), (501, 1)],
+    9: [(_PB, 15), (_POT, 10), (_REV, 5), (_RB, 3), (301, 1)],
+    10: [(_PB, 15), (_SP, 10), (_REV, 10), (_RB, 10)] + _PREMIUM(1),
+    11: [(_PB, 15), (_SP, 10), (_REV, 3), (_RB, 3)],
+    12: [(_GB, 20), (_SP, 10), (_REV, 3), (_RB, 3)],
+    13: [(_GB, 10), (_SP, 10), (_REV, 3), (_RB, 3)],
+    14: [(_GB, 10), (_SP, 10), (_REV, 3), (_RB, 3)],
+    15: [(_GB, 15), (_HP, 20), (_REV, 10), (_RB, 10)] + _PREMIUM(1),
+    16: [(_GB, 10), (_HP, 10), (_REV, 5), (_RB, 5)],
+    17: [(_GB, 10), (_HP, 10), (_REV, 5), (_RB, 5)],
+    18: [(_GB, 10), (_HP, 10), (_REV, 5), (_RB, 5)],
+    19: [(_GB, 15), (_HP, 10), (_REV, 5), (_RB, 5)],
+    20: [(_UB, 20), (_HP, 20), (_REV, 20), (_RB, 20)] + _PREMIUM(2),
+    21: [(_UB, 10), (_HP, 10), (_REV, 10), (_RB, 10)],
+    25: [(_UB, 25), (_MP, 20), (_REV, 15), (_RB, 15)] + _PREMIUM(1),
+    26: [(_UB, 10), (_MP, 15), (_REV, 10), (_RB, 15)],
+    30: [(_UB, 30), (_MP, 20), (_MR, 20), (_RB, 20)] + _PREMIUM(3),
+    31: [(_UB, 10), (_MP, 15), (_MR, 10), (_RB, 15)],
+    35: [(_UB, 30), (_MP, 20), (_MR, 20), (_RB, 20), (401, 2), (301, 1), (902, 1), (501, 1)],
+    36: [(_UB, 20), (_MP, 20), (_MR, 10), (_RB, 20)],
+    40: [(_UB, 40), (_MP, 40), (_MR, 40), (_RB, 40)] + _PREMIUM(4),
+}
+LEVEL_UNLOCKS_2016 = {5: [_POT, _REV], 8: [_RB], 10: [_SP], 12: [_GB], 15: [_HP],
+                      20: [_UB], 25: [_MP], 30: [_MR]}
+
+
 def _level_rewards(level):
-    """(items_awarded, items_unlocked) for reaching `level`. Rewards GROW with level
-    and new item types UNLOCK at the real 2016 milestones (Razz Berries at 8, Great
-    Balls at 12, Ultra Balls at 20), plus Incense/Lucky Egg every 5 levels and a
-    Lure + Incubator at each 10 -- instead of the old flat 10 balls / 5 potions."""
-    aw, unlocked = [], []
-    aw.append((ITEM_POKE_BALL, 10 + min(level, 30)))              # 11 .. 40
-    if level >= 5:
-        aw.append((ITEM_SUPER_POTION if level >= 10 else ITEM_POTION, 10))
-        aw.append((ITEM_REVIVE, 5 + (level // 10) * 5))
-    if level >= 8:
-        aw.append((ITEM_RAZZ_BERRY, 10))
-        if level == 8:
-            unlocked.append(ITEM_RAZZ_BERRY)
-    if level >= 12:
-        aw.append((ITEM_GREAT_BALL, 10 + (level - 12) // 2))
-        if level == 12:
-            unlocked.append(ITEM_GREAT_BALL)
-    if level >= 20:
-        aw.append((ITEM_ULTRA_BALL, 10 + (level - 20) // 2))
-        if level == 20:
-            unlocked.append(ITEM_ULTRA_BALL)
-    if level % 5 == 0:                                            # milestone bonus
-        aw += [(ITEM_INCENSE, 1), (ITEM_LUCKY_EGG, 1)]
-    if level % 10 == 0:
-        aw += [(ITEM_LURE, 1), (ITEM_INCUBATOR, 1)]
-    return aw, unlocked
+    """(items_awarded, items_unlocked) for reaching `level`: the real 2016 table up
+    to 40 (LEVEL_REWARDS_2016); past 40 (progression.max_level) the level-36 row."""
+    level = int(level)
+    if level < 2:
+        return [], []
+    row = None
+    for lv in range(min(level, 40), 1, -1):
+        if lv in LEVEL_REWARDS_2016:
+            row = LEVEL_REWARDS_2016[lv]
+            break
+    if level > 40:
+        row = LEVEL_REWARDS_2016[36]
+    return list(row or []), list(LEVEL_UNLOCKS_2016.get(level, []))
 
 
 def build_level_up_rewards_response(level) -> bytes:
@@ -4295,7 +4433,10 @@ def build_level_up_rewards_response(level) -> bytes:
     exactly ONCE (claim_level) and every later claim gets AWARDED_ALREADY -- without
     that it replays the level-up screen and re-hands the items on every launch."""
     import world
-    if level <= 0 or not world.claim_level(level):        # atomic check+claim
+    # Only a level the trainer has actually REACHED: the level comes from the
+    # client, and an unreached one used to pay out like any other.
+    if (level <= 0 or level > world.stats()[0]
+            or not world.claim_level(level)):             # atomic check+claim
         return pb.Writer().uint(1, 2).to_bytes()          # AWARDED_ALREADY
     awards, unlocked = _level_rewards(level)
     w = pb.Writer().uint(1, 1)
@@ -4367,6 +4508,31 @@ def _pick_weighted(rnd, table, n):
     for iid in rnd.choices(ids, weights=weights, k=n):
         counts[iid] = counts.get(iid, 0) + 1
     return [(iid, counts[iid]) for iid in ids if iid in counts]
+
+
+def fort_search_refusal(fort_id, lat, lng, username):
+    """Why a FORT_SEARCH from the game must not pay out, as a FortSearchResult
+    (2 = OUT_OF_RANGE, 3 = IN_COOLDOWN_PERIOD), or 0 when it may.
+
+    The stock client never asks for a stop that is purple, far away or not on
+    its map, so nothing used to check -- and a scripted client could spin one
+    stop (even a made-up id) over and over for items and XP."""
+    import math
+    import world
+    pos = _FORT_LATLNG.get(fort_id)
+    if pos is None:
+        return 2                                   # not a stop any map reply carried
+    _cd = world.spin_cooldown(fort_id)
+    if _cd and _cd > int(time.time() * 1000):
+        return 3
+    me = (lat, lng) if (abs(lat) > 1e-6 or abs(lng) > 1e-6) else world.player_location(username)
+    if me:
+        reach = _cfg.get("distances", "fort_interaction_m", cast=float)
+        d = math.hypot((me[0] - pos[0]) * 111_320.0,
+                       (me[1] - pos[1]) * 111_320.0 * math.cos(math.radians(pos[0])))
+        if d > reach * 2 + 50:                     # generous: GPS drift is not cheating
+            return 2
+    return 0
 
 
 def build_fort_search_response(fort_id, now_ms) -> bytes:

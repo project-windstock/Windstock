@@ -147,6 +147,9 @@ def reward_view(r):
     if kind == "xp":
         return {"kind": kind, "icon": "/research/art/TodayView_Icon_XP.png", "label": f"{n}",
                 "name": "XP", "count": n}
+    if kind == "coins":
+        return {"kind": kind, "icon": "/research/art/shop/coin.png", "label": f"{n}",
+                "name": "PokéCoins", "count": n}
     if kind == "candy":
         sp = int(r.get("species", 1) or 1)
         return {"kind": kind, "icon": "/research/art/candy_rgb.png", "label": f"×{n}",
@@ -620,6 +623,8 @@ def _grant(user, r, log=None):
         world.add_stardust(n)
     elif kind == "xp":
         world.add_xp(n)
+    elif kind == "coins":
+        world.add_coins(n)
     elif kind == "candy":
         import protocol as P
         world.add_candy(P.pokemon_family(int(r.get("species", 1) or 1)), n)
@@ -766,13 +771,13 @@ def claim(user, data, log=None):
 # was reached; the phone passes the goal's rewards here and we pay them once per goal.
 # The rewards come from the phone, so only the kinds and sizes the site's goal form can
 # produce are accepted.
-_GOAL_LIMITS = {"stardust": 100000, "xp": 100000, "item": 100}
+_GOAL_LIMITS = {"stardust": 100000, "xp": 100000, "coins": 1000, "item": 100}
 
 
 def goal_claim(user, data, log=None):
     gid = str(data.get("id", ""))[:40]
     rewards = data.get("rewards")
-    if not gid or not isinstance(rewards, list) or not rewards or len(rewards) > 3:
+    if not gid or not isinstance(rewards, list) or not rewards or len(rewards) > 4:
         return {"ok": False, "error": "bad claim"}
     clean = []
     for r in rewards:
@@ -1124,6 +1129,12 @@ def handle(method, path, query, headers, body, log, ip=None):
             import nests as NS
             if NS.enabled():
                 out["nest_period"] = NS.period()     # the phone toasts when it changes
+        except Exception:
+            pass
+        try:
+            import friends                  # the red dot on the profile's FRIENDS tab
+            out["friend_requests"] = friends.pending_count(user)
+            out["friend_notes"] = friends.notes_for(user)       # gift / trade / friend toasts
         except Exception:
             pass
         if len(tasks) == 1:                 # the phone draws it with its progress bar

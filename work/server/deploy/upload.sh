@@ -33,8 +33,8 @@ if command -v rsync >/dev/null 2>&1; then
     --exclude '/data/secret.key' \
     --exclude '/data/devices.json' --exclude '/data/nominations.json' \
     --exclude '/data/gyms.json' --exclude '/data/site_gone.json' \
-    --exclude '/data/move_picks.json' \
-    --exclude '/data/world/' --exclude '/data/osm_forts*.json' \
+    --exclude '/data/move_picks.json' --exclude '/data/community_stops.json' \
+    --exclude '/data/world/' --exclude '/data/parks/' --exclude '/data/osm_forts*.json' \
     --exclude '/data/osm_biomes.json' \
     --exclude '/certs/' \
     --exclude 'photos/' --exclude '_probe.js' --exclude '_hook.js' \

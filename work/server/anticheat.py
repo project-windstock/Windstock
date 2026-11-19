@@ -3,9 +3,9 @@ Windstock anti-cheat: a speed lock, the way the 2016 game had one.
 
 Above a set speed, three things stop working until the trainer slows down:
 
-    spinning PokeStops    anticheat.spin_max_mph   (default 35)  -> "try again later"
-    catching Pokemon      anticheat.catch_max_mph  (default 35)  -> the ball breaks free
-    walking distance      anticheat.walk_max_mph   (default 15)  -> eggs and km don't count
+    spinning PokeStops    anticheat.spin_max_mph   (default 25)  -> "try again later"
+    catching Pokemon      anticheat.catch_max_mph  (default 25)  -> the ball breaks free
+    walking distance      anticheat.walk_max_mph   (default 6.5)  -> eggs and km don't count
 
 Speed is measured from the positions the game reports with every request:
 distance over time across the last minute (observe(), called from rpc.handle),
@@ -36,7 +36,7 @@ MIN_SPAN = 10         # ...but never over less than this (two fixes 1 s apart ji
 PANEL_FRESH = 150     # the panel repeats every 60 s; this long without one = off
 MPH = 1.609344        # km/h per mph
 
-DEFAULT_MPH = {"spin": 35.0, "catch": 35.0, "walk": 15.0}
+DEFAULT_MPH = {"spin": 25.0, "catch": 25.0, "walk": 6.5}
 
 
 def _setting(key, default):
@@ -85,8 +85,13 @@ def speed_kmh(username, now=None):
     last = q[-1]
     if now - last[0] > WINDOW:
         return 0.0                                      # not moved for a minute
-    # the oldest fix in the window that is at least MIN_SPAN before the newest
-    first = next((p for p in q if last[0] - p[0] >= MIN_SPAN), q[-2])
+    # Only fixes inside the window: observe() keeps one older fix around, and
+    # measuring against it (an hour-old one after standing still) read as ~0.
+    q = [p for p in q if last[0] - p[0] <= WINDOW]
+    if len(q) < 2:
+        return 0.0
+    # the oldest of them that is at least MIN_SPAN before the newest
+    first = next((p for p in q if last[0] - p[0] >= MIN_SPAN), q[0])
     dt = max(1.0, last[0] - first[0])
     return _metres((first[1], first[2]), (last[1], last[2])) / dt * 3.6
 

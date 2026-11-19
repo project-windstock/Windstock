@@ -45,7 +45,9 @@ class Bridge(BaseHTTPRequestHandler):
         # Only the login endpoints belong on this cleartext door. Anything else
         # that finds port 80 (Tailscale probes for /ts2021, scanners) is refused
         # rather than quietly proxied into the game server.
-        if not self.path.startswith("/sso"):
+        # The server's CA certificate is public: the game's agent fetches it from here when
+        # the launcher points it at a PC ("On a PC"), so the phone needn't install it by hand.
+        if not (self.path.startswith("/sso") or self.path == "/windstock/ca.crt"):
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()

@@ -20,9 +20,14 @@ import datadir
 
 HERE = datadir.ensure()                           # <exe folder>/data
 PLACES_FILE = os.path.join(HERE, "places.json")
+# PokeStops players nominated on the website and an admin approved. Their own
+# file, so a server upload (which carries places.json) never wipes them. No
+# photo: they show the default fort picture.
+COMMUNITY_FILE = os.path.join(HERE, "community_stops.json")
 
 _lock = threading.RLock()
 _cache = {"mtime": None, "data": None}
+_community = {"mtime": None, "forts": []}
 
 DEFAULT = {
     # Two independent switches. Forts default OFF because you place your own
@@ -65,8 +70,59 @@ def get():
         pf = d.get("procedural_forts", False if legacy is None else bool(legacy))
         ps = d.get("procedural_spawns", True if legacy is None else bool(legacy))
         return {"procedural_forts": bool(pf), "procedural_spawns": bool(ps),
-                "forts": list(d.get("forts", [])),
+                "forts": list(d.get("forts", [])) + community_forts(),
                 "spawns": list(d.get("spawns", []))}
+
+
+def community_forts():
+    """Approved website nominations, hot-reloaded like places.json."""
+    with _lock:
+        try:
+            m = os.path.getmtime(COMMUNITY_FILE)
+        except OSError:
+            m = None
+        if m != _community["mtime"]:
+            forts = []
+            try:
+                with open(COMMUNITY_FILE, "r", encoding="utf-8") as fh:
+                    forts = [f for f in json.load(fh).get("forts", []) if isinstance(f, dict)]
+            except (OSError, ValueError, AttributeError):
+                pass
+            _community.update(mtime=m, forts=forts)
+        return list(_community["forts"])
+
+
+def _write_community(forts):
+    with _lock:
+        tmp = COMMUNITY_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"forts": forts}, fh, indent=1)
+        os.replace(tmp, COMMUNITY_FILE)
+        _community["mtime"] = None
+
+
+def add_community_stop(lat, lng, name, nomination="", by=""):
+    """A PokeStop from an approved website nomination. Never a photo."""
+    lat, lng = _clamp_ll(lat, lng)
+    with _lock:
+        forts = community_forts()
+        fort = {"id": _new_id("NOM"), "lat": lat, "lng": lng, "kind": "stop",
+                "name": (name or "PokeStop")[:40], "image": "",
+                "nomination": str(nomination)[:40], "by": str(by)[:40],
+                "added": int(time.time() * 1000)}
+        forts.append(fort)
+        _write_community(forts)
+    return fort
+
+
+def remove_community(obj_id):
+    with _lock:
+        forts = community_forts()
+        left = [f for f in forts if f.get("id") != obj_id]
+        if len(left) != len(forts):
+            _write_community(left)
+            return True
+    return False
 
 
 def _write(d):
@@ -117,6 +173,8 @@ def add_spawn(lat, lng, pokemon_id, name=""):
 
 
 def remove(obj_id):
+    if remove_community(obj_id):
+        return True
     d = _read()
     before = len(d.get("forts", [])) + len(d.get("spawns", []))
     d["forts"] = [f for f in d.get("forts", []) if f.get("id") != obj_id]

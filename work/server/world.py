@@ -91,8 +91,9 @@ ITEM_POTION = 101
 ITEM_REVIVE = 201
 ITEM_RAZZ_BERRY = 701
 
-_STARTING_BAG = {ITEM_POKE_BALL: 50, ITEM_GREAT_BALL: 20,
-                 ITEM_POTION: 20, ITEM_REVIVE: 10, ITEM_RAZZ_BERRY: 20}
+# The 2016 starting kit: 50 Poke Balls and 2 Incense (plus the unlimited
+# Incubator, see INCUBATORS). Potions, Revives and berries come with levels.
+_STARTING_BAG = {ITEM_POKE_BALL: 50, 401: 2}
 
 # Real 2016 XP thresholds (PlayerLevelSettings.required_experience). These are
 # the genuine 40 and are never generated -- levels 1-40 must cost exactly what
@@ -258,7 +259,9 @@ class Player:
         # Daily catch/spin streaks: {"catch_day": "2026-09-15", "catch_days": 3, ...}.
         # A day with at least one catch (or spin) keeps that streak alive; missing a day
         # starts it over, exactly like the real game's daily bonus.
-        self.STREAK = {"catch_day": "", "catch_days": 0, "spin_day": "", "spin_days": 0}
+        # coin_day/battle_coins: PokeCoins earned from gym wins today (the daily cap).
+        self.STREAK = {"catch_day": "", "catch_days": 0, "spin_day": "", "spin_days": 0,
+                       "coin_day": "", "battle_coins": 0}
         self.BERRIES = {}        # encounter_id -> capture multiplier in effect
         self.PW = ""             # "salt$hash"; empty until the account is claimed
         # A one-phone account (beta testers): the first launcher that signs in
@@ -462,6 +465,10 @@ class Player:
         for k, v in (d.get("stats") or {}).items():
             if k in self.STATS:
                 self.STATS[k] = v
+        # The Kanto medal used to be recounted from the live CAUGHT bag, so an
+        # older save's number can be stale (too low) next to the Pokedex's own
+        # permanent caught flags -- fix it up once on load.
+        self.STATS["unique_pokedex_entries"] = sum(1 for v in self.POKEDEX.values() if v[1] > 0)
         for k, v in (d.get("caught_by_type") or {}).items():
             try:
                 self.CAUGHT_BY_TYPE[int(k)] = int(v)
@@ -650,6 +657,11 @@ def wipe_account(name):
                 os.remove(os.path.join(research.PROGRESS_DIR, fn))
     except (OSError, ImportError, AttributeError):
         pass
+    try:
+        import friends               # their code, friends and requests go too
+        friends.forget(name)
+    except Exception:
+        pass
     return found
 
 
@@ -733,16 +745,7 @@ def spin_cooldown(fort_id):
             SPIN_COOLDOWNS.pop(key, None)
             return 0
         return until
-# "Raid" mode: one boss standing in EVERY gym, shared by all accounts. 0.29 has
-# no raid support at all, so this fakes it with the pieces the client does have --
-# a gym defender under the trainer name "raid" that becomes a catchable wild
-# Pokemon at your feet the moment you knock it out.
-RAID = {"on": False, "pokemon_id": 150, "cp": 3000, "trainer": "raid"}
-RAID_FILE = os.path.join(HERE, "raid.json")
 BONUS_SPAWNS = {}                  # username -> [ {eid,pid,cp,lat,lng,expires_ms} ]
-# Multiplayer raids: ONE shared HP pool per gym's boss, hit by every trainer.
-# fort_id -> {key, hp, max, down_until, damage: {username: total}}
-RAID_BOSSES = {}
 PLAYER_LOC = {}                    # username -> (lat, lng), last reported position
 _MAX_SPAWNS = 4000
 
@@ -999,7 +1002,6 @@ def add_caught(uid, pokemon_id, cp, **extra):
                          "caught_ms": int(time.time() * 1000), **extra})
         p.STATS["pokemons_captured"] += 1
         p.STATS["pokeballs_thrown"] += 1
-        p.STATS["unique_pokedex_entries"] = len({c["pokemon_id"] for c in p.CAUGHT})
         n = len(p.CAUGHT)
     p.save()
     return n
@@ -1177,14 +1179,6 @@ def set_avatar(look):
         p.AVATAR_ASK = False           # they've chosen; stop asking
     p.save()
     return dict(p.AVATAR)
-
-
-def add_coins(n):
-    p = current()
-    with _lock:
-        p.COINS = max(0, p.COINS + n)
-    p.save()
-    return p.COINS
 
 
 def level_claimed(level):
@@ -1812,7 +1806,10 @@ def check_hatches(pick_species):
                         i["uses"] -= 1
             # A basic incubator on its last use breaks, as in the real game.
             p.INCUBATORS = [i for i in p.INCUBATORS if i.get("uses", -1) != 0]
-            xp = _cfg.get("eggs", "hatch_xp", cast=int)
+            # 2016: 200 / 500 / 1,000 XP for a 2 / 5 / 10 km egg (eggs.hatch_xp_by_km);
+            # eggs.hatch_xp is the fallback for a tier the table doesn't list.
+            _by = _cfg.get("eggs", "hatch_xp_by_km") or {}
+            xp = int(_by.get(str(int(tier)), _cfg.get("eggs", "hatch_xp", cast=int)))
             candy = 2 + int(tier)
             dust = int(tier) * 100
             rec = {"uid": uid, "pokemon_id": pid, "cp": cp, "km": tier,
@@ -1856,6 +1853,12 @@ def pokedex_caught(pokemon_id):
         e[1] += 1
         if e[0] < e[1]:
             e[0] = e[1]          # caught implies seen
+        # The Kanto medal (STATS.unique_pokedex_entries) is how many SPECIES
+        # the Pokedex has ever marked caught -- a permanent record. It used to be
+        # recounted from the live CAUGHT bag, so releasing/evolving/trading a
+        # Pokemon away made species the Pokedex still shows as caught silently
+        # drop back out of the medal's count.
+        p.STATS["unique_pokedex_entries"] = sum(1 for v in p.POKEDEX.values() if v[1] > 0)
     p.save()
 
 
@@ -2113,7 +2116,7 @@ def spend_coins(n):
 def add_coins(n):
     p = current()
     with _lock:
-        p.COINS += int(n)
+        p.COINS = max(0, p.COINS + int(n))
         out = p.COINS
     p.save()
     return out
@@ -2262,10 +2265,6 @@ def pokemon_full():
     return len(p.CAUGHT) + len(p.EGGS) >= p.MAX_POKEMON
 
 
-def bag_count():
-    return sum(current().BAG.values())
-
-
 def bag_full():
     return bag_count() >= current().MAX_ITEMS
 
@@ -2274,17 +2273,12 @@ def room_in_bag():
     return max(0, current().MAX_ITEMS - bag_count())
 
 
-def _raid_member(fort_id):
-    """The boss that stands in every gym while raid mode is on. Its uid is derived
-    from the fort so it is stable per gym and never collides with a real Pokemon."""
-    uid = (abs(hash(("raid", fort_id))) & 0x3FFFFFFFFFFFFFFF) | 1
-    return {"uid": uid, "pokemon_id": int(RAID["pokemon_id"]),
-            "cp": int(RAID["cp"]), "trainer": RAID.get("trainer", "raid"),
-            "team": 0, "raid": True, "deployed_ms": int(time.time() * 1000)}
-
-
-def is_raid_uid(fort_id, uid):
-    return RAID["on"] and _raid_member(fort_id)["uid"] == uid
+def _stable_uid(*parts):
+    """A Pokemon uid derived from `parts`, the same in every process. Python's
+    hash() is salted per process, so uids built from it changed on every restart
+    and a battle started before a restart could no longer find its defender."""
+    h = hashlib.blake2b(repr(parts).encode("utf-8"), digest_size=8).digest()
+    return (int.from_bytes(h, "big") & 0x3FFFFFFFFFFFFFFF) | 1
 
 
 # Gyms nobody holds used to be EMPTY, and an empty gym cannot be fought:
@@ -2325,7 +2319,7 @@ def _npc_members(fort_id):
         pid = rnd.randint(1, 151)
         while pid in _NPC_SKIP:
             pid = rnd.randint(1, 151)
-        out.append({"uid": (abs(hash(("npc", fort_id, i))) & 0x3FFFFFFFFFFFFFFF) | 1,
+        out.append({"uid": _stable_uid("npc", fort_id, i),
                     "pokemon_id": pid, "cp": rnd.randint(lo, hi),
                     "trainer": _NPC_TRAINER, "team": team, "npc": True,
                     "deployed_ms": int(time.time() * 1000)})
@@ -2358,109 +2352,14 @@ def ensure_npc_defenders(fort_id):
 
 def gym_members(fort_id):
     with _lock:
-        if RAID["on"]:
-            # The boss REPLACES whatever was defending. Real defenders were sent
-            # home when raid mode was switched on, so nothing is lost.
-            return [_raid_member(fort_id)]
+        pass
+    import gymv2
+    with _lock:
         real = GYMS.get(fort_id)
         if real:
-            return list(real)
+            # Gym v2: every 0.35 message sees a defender at today's CP (motivation).
+            return [gymv2.view_member(m) for m in real] if gymv2.on() else list(real)
     return _npc_members(fort_id)      # outside the lock: reads settings
-
-
-def load_raid():
-    global RAID
-    try:
-        with open(RAID_FILE, "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-        RAID.update({"on": bool(d.get("on", False)),
-                     "pokemon_id": int(d.get("pokemon_id", 150) or 150),
-                     "cp": int(d.get("cp", 3000) or 3000),
-                     "trainer": str(d.get("trainer", "raid") or "raid")})
-    except (OSError, ValueError, TypeError):
-        pass
-    return dict(RAID)
-
-
-def save_raid():
-    try:
-        tmp = RAID_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(RAID, fh, indent=1)
-        os.replace(tmp, RAID_FILE)
-    except OSError:
-        pass
-
-
-def set_raid(on=None, pokemon_id=None, cp=None, trainer=None):
-    """Turn raid mode on/off. Switching it ON sends every deployed Pokemon home
-    first, so nobody loses a defender to the boss taking its place."""
-    sent_home = 0
-    with _lock:
-        if on is not None:
-            RAID["on"] = bool(on)
-        if pokemon_id is not None:
-            RAID["pokemon_id"] = max(1, min(151, int(pokemon_id)))
-        if cp is not None:
-            RAID["cp"] = max(10, min(9999, int(cp)))
-        if trainer is not None:
-            RAID["trainer"] = str(trainer)[:16] or "raid"
-        RAID_BOSSES.clear()            # any change starts every boss fresh at full HP
-        if RAID["on"]:
-            sent_home = sum(len(v) for v in GYMS.values())
-            GYMS.clear()
-            PRESTIGE.clear()
-    save_gyms()
-    save_raid()
-    return dict(RAID), sent_home
-
-
-def raid():
-    with _lock:
-        return dict(RAID)
-
-
-def raid_boss_state(fort_id, max_hp, now_ms):
-    """The shared HP of one gym's raid boss -- every trainer fights the same pool.
-    Returns {hp, max, down_until}. A knocked-out boss comes back at full HP once its
-    respawn time has passed, or straight away if the boss/CP was changed."""
-    key = (int(RAID["pokemon_id"]), int(RAID["cp"]), int(max_hp))
-    with _lock:
-        s = RAID_BOSSES.get(fort_id)
-        if s is None or s["key"] != key or (s["down_until"] and now_ms >= s["down_until"]):
-            s = {"key": key, "hp": int(max_hp), "max": int(max_hp),
-                 "down_until": 0, "damage": {}}
-            RAID_BOSSES[fort_id] = s
-        return {"hp": s["hp"], "max": s["max"], "down_until": s["down_until"]}
-
-
-def raid_hit(fort_id, username, damage, now_ms, respawn_ms):
-    """Apply one trainer's damage to a gym's shared boss. Returns
-    (hp_left, felled_now, {username: damage}). felled_now is True only for the
-    request that lands the final blow, so the group is rewarded exactly once."""
-    with _lock:
-        s = RAID_BOSSES.get(fort_id)
-        if s is None:
-            return 0, False, {}
-        if s["hp"] <= 0:
-            return 0, False, dict(s["damage"])
-        # Only the HP the boss actually had left counts -- an overkill finishing blow
-        # mustn't outscore the trainers who did the real work.
-        d = min(max(0, int(damage)), s["hp"])
-        if d:
-            s["damage"][username] = s["damage"].get(username, 0) + d
-            s["hp"] = max(0, s["hp"] - d)
-        if s["hp"] == 0:
-            s["down_until"] = int(now_ms) + int(respawn_ms)
-            return 0, True, dict(s["damage"])
-        return s["hp"], False, dict(s["damage"])
-
-
-def raid_bosses():
-    """Live boss HP per gym, for the World Manager."""
-    with _lock:
-        return {f: {"hp": s["hp"], "max": s["max"], "down_until": s["down_until"],
-                    "trainers": len(s["damage"])} for f, s in RAID_BOSSES.items()}
 
 
 def set_player_location(lat, lng, username=None):
@@ -2520,7 +2419,7 @@ def _day_key(offset=0):
 def daily_streak(kind):
     """First catch ('catch') or stop spin ('spin') of the day.
 
-    Returns (xp, dust, items, streak_days, seventh). Items are added to the bag here;
+    Returns (xp, dust, items, streak_days, seventh). Items and PokeCoins are added here;
     the XP and stardust are RETURNED rather than credited, so the caller can put them on
     the catch/spin screen and bank them once. Later calls the same day return zeros.
     """
@@ -2549,8 +2448,34 @@ def daily_streak(kind):
                 pass
     for iid, cnt in items:
         add_item(iid, cnt)
+    coins = max(0, int(_cfg.get("daily", f"{kind}{suffix}_coins", cast=int)))
+    if coins:
+        with _lock:
+            p.COINS += coins
     p.save()
     return xp, dust, items, days, seventh
+
+
+def battle_win_coins():
+    """PokeCoins for beating a whole gym, held to gyms.battle_win_coins_daily_cap a
+    day. Returns what was paid (0 once today's cap is reached)."""
+    each = _cfg.get("gyms", "battle_win_coins", cast=int)
+    if each <= 0:
+        return 0
+    cap = _cfg.get("gyms", "battle_win_coins_daily_cap", cast=int)
+    p = current()
+    today = _day_key()
+    with _lock:
+        st = p.STREAK
+        if st.get("coin_day") != today:
+            st["coin_day"], st["battle_coins"] = today, 0
+        paid = each if cap <= 0 else max(0, min(each, cap - int(st.get("battle_coins", 0))))
+        if not paid:
+            return 0
+        st["battle_coins"] = int(st.get("battle_coins", 0)) + paid
+        p.COINS += paid
+    p.save()
+    return paid
 
 
 def streaks():
@@ -2590,6 +2515,27 @@ def gym_team(fort_id):
     return ms[0].get("team", 0) if ms else 0
 
 
+def gym_holder_team(fort_id):
+    """The team that owns the gym underneath any raid boss (0.71: a raid never
+    changes who controls the gym -- the lobby colours and the gym-control ball
+    bonus both use this)."""
+    with _lock:
+        real = GYMS.get(fort_id)
+        if real:
+            return int(real[0].get("team", 0) or 0)
+    npc = _npc_members(fort_id)
+    return int(npc[0].get("team", 0) or 0) if npc else 0
+
+
+def team_of(username):
+    """Another trainer's team, without switching this request's account."""
+    prev = getattr(_current, "player", None)
+    try:
+        return int(use(username).TEAM or 0)
+    finally:
+        _current.player = prev
+
+
 def _level_for(prestige):
     lvl = 1
     for i, thr in enumerate(GYM_LEVELS):
@@ -2599,6 +2545,12 @@ def _level_for(prestige):
 
 
 def gym_prestige(fort_id):
+    import gymv2
+    if gymv2.on():
+        # Gym v2 has no prestige. The 0.35 client draws a gym's defender slots from
+        # its level, so a held gym reports the level-`slots` threshold (6 -> 16000).
+        held = bool(gym_members(fort_id))
+        return GYM_LEVELS[max(0, min(9, gymv2._s("slots", int) - 1))] if held else 0
     with _lock:
         if fort_id in PRESTIGE:
             return int(PRESTIGE[fort_id])
@@ -2620,11 +2572,32 @@ def gym_capacity(fort_id):
     return gym_level(fort_id)
 
 
-def prestige_for_defeat(atk_cp, def_cp):
-    """Prestige swing for beating one defender. Scales with the CP you were up
-    against, so toppling a stronger Pokemon is worth more (2016 behaviour)."""
+def prestige_for_defeat(atk_cp, def_cp, friendly=True):
+    """Prestige swing for beating one defender, the late-2016 numbers ("Pogo in
+    2016" PDF, Gyms; after the Dec 2016 reversal of the training cut):
+      training  500 x (defender CP / attacker CP), max 1000, when your CP is at or
+                below the defender's; else 310 x ratio - 55, at least 100.
+      attacking 1000 per defender (the extra 1000 for the last one is added by
+                the caller, see GYM_CLEAR_BONUS)."""
+    if not friendly:
+        return 1000
     ratio = (int(def_cp or 0) or 1) / max(1, int(atk_cp or 0) or 1)
-    return int(max(400, min(2500, 800 * (0.4 + ratio))))
+    if int(atk_cp or 0) <= int(def_cp or 0):
+        return int(min(1000, 500 * ratio))
+    return int(max(100, 310 * ratio - 55))
+
+
+def training_xp(atk_cp, def_cp):
+    """XP for beating one defender while training (2016): 50 x ratio, max 100, at or
+    below the defender's CP; else 31 x ratio - 5, at least 10."""
+    ratio = (int(def_cp or 0) or 1) / max(1, int(atk_cp or 0) or 1)
+    if int(atk_cp or 0) <= int(def_cp or 0):
+        return int(min(100, 50 * ratio))
+    return int(max(10, 31 * ratio - 5))
+
+
+GYM_CLEAR_BONUS = 1000      # prestige off for beating every defender (Nov 7, 2016)
+GYM_CLAIM_PRESTIGE = 2000   # placing into an empty gym
 
 
 def add_prestige(fort_id, delta):
@@ -2708,8 +2681,6 @@ def deploy(fort_id, uid, trainer=None, team=None):
         return False, "no team"
     # A gym still held by (virtual) rivals, or standing in for a raid boss, is not
     # an empty slot: claiming it would have made the rivals vanish under you.
-    if RAID["on"]:
-        return False, "held by another team"
     rivals = not GYMS.get(fort_id) and _npc_members(fort_id)
     if rivals:
         return False, "held by another team"
@@ -2722,11 +2693,22 @@ def deploy(fort_id, uid, trainer=None, team=None):
         members = GYMS.setdefault(fort_id, [])
         if members and members[0].get("team", team) != team:
             return False, "held by another team"
+        import gymv2
+        if gymv2.on():
+            # 0.71: six slots from the start, one per trainer, no species twice.
+            why = gymv2.check_deploy(fort_id, members, c, p.username)
+            if why:
+                if not members:
+                    GYMS.pop(fort_id, None)
+                return False, why
         # Slots scale with the gym's level (its prestige), not a flat cap -- a fresh
         # gym holds one, and it must be TRAINED up before more can join. Computed
         # inline because we already hold _lock here.
-        if len(members) >= _level_for(int(PRESTIGE.get(fort_id, 0))):
+        elif len(members) >= _level_for(int(PRESTIGE.get(fort_id, 0))):
             return False, "gym full"
+        if not members and not gymv2.on():
+            # Claiming an empty gym: +2,000 prestige (2016), so it opens at level 2.
+            PRESTIGE[fort_id] = max(int(PRESTIGE.get(fort_id, 0)), GYM_CLAIM_PRESTIGE)
         members.append({"uid": uid, "pokemon_id": c["pokemon_id"], "cp": c["cp"],
                         "trainer": trainer, "team": team, "owner": p.username,
                         "level": level,     # shown on the gym screen when offline
@@ -2736,6 +2718,8 @@ def deploy(fort_id, uid, trainer=None, team=None):
                         # whatever an attacker knocks off it (see set_gym_hp).
                         "stamina": c.get("stamina"),
                         "deployed_ms": int(time.time() * 1000)})
+        if gymv2.on():
+            gymv2.on_deploy(fort_id, members[-1], p.username)
     save_gyms()
     return True, "ok"
 
@@ -2802,6 +2786,9 @@ def recall(fort_id, uid):
     """Take YOUR defender back off a gym. Someone else's Pokemon is not yours to
     recall (this used to remove any uid it was handed)."""
     me = current().username
+    import gymv2
+    if gymv2.on():
+        return False            # 0.71: a defender only comes home when it is beaten
     with _lock:
         members = GYMS.get(fort_id, [])
         keep = [m for m in members
@@ -2836,8 +2823,12 @@ def gym_guard(fort_id):
 def collect_gym_returns():
     """Bring home any Pokemon that has served its shift and pay its coins. Only
     the account that OWNS a defender gets paid for it."""
+    import gymv2
+    v2 = gymv2.on()
     now = int(time.time() * 1000)
-    cutoff = _defender_minutes() * 60_000
+    # Gym v2: no shifts -- a defender stays until it is beaten at 0 motivation
+    # (gymv2.send_home queues it in RETURNS with the coins it earned).
+    cutoff = float("inf") if v2 else _defender_minutes() * 60_000
     coins = _defender_coins()
     faint = _cfg.get("pokemon", "faint_after_gym", cast=bool)
     returned = []
@@ -2878,6 +2869,8 @@ def collect_gym_returns():
         save_gyms()
     if returned:
         for fid, pid, c, owner, uid in returned:
+            if v2:
+                c = gymv2.cap_coins(me.username, int(c))     # 0.71: 50 a day
             with _lock:
                 me.COINS += c
                 if faint:
@@ -2928,6 +2921,9 @@ def collect_defender_bonus():
     cooldown_ms = _cfg.get("gyms", "defender_bonus_cooldown_hours", cast=float) * 3_600_000
     now = int(time.time() * 1000)
     p = current()
+    import gymv2
+    if gymv2.on():
+        return 4, 0, 0, 0       # gym v2 pays defenders by time held, not the Shop shield
     gyms = min(my_defended_gyms(), max(1, cap))
     if gyms <= 0:
         return 4, 0, 0, 0                              # NO_DEFENDERS
@@ -3018,7 +3014,6 @@ def repair_duplicate_uids():
 
 
 load_gyms()
-load_raid()
 load_lures()
 try:
     repair_duplicate_uids()

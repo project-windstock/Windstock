@@ -147,6 +147,60 @@ def is_boosted(pokemon_id, lat, lng):
     return any(t in b for t in P.pokemon_types(int(pokemon_id)))
 
 
+def _tint_entry(v, default):
+    """["#RRGGBB", amount, light] -> [r, g, b, amount, light] (0..1, light 0.1..2)."""
+    if not isinstance(v, (list, tuple)) or len(v) < 2:
+        v = default
+    t = str(v[0] or "").strip().lstrip("#")
+    try:
+        rgb = [round(int(t[i:i + 2], 16) / 255.0, 4) for i in (0, 2, 4)] if len(t) == 6 else None
+    except ValueError:
+        rgb = None
+    if rgb is None:
+        return _tint_entry(default, default) if v is not default else [1.0, 1.0, 1.0, 0.0, 1.0]
+
+    def num(i, d, lo, hi):
+        try:
+            return max(lo, min(hi, float(v[i])))
+        except (IndexError, TypeError, ValueError):
+            return d
+    return rgb + [num(1, 0.0, 0.0, 1.0), num(2, 1.0, 0.1, 2.0)]
+
+
+def tint(condition):
+    """The tweak's weather tint for one condition: {"ground": [...], "sky": [...]}.
+    Off (or an unknown condition) = amount 0 everywhere, the game's own pictures."""
+    cfg = _cfg.get("weather", "tint")
+    base = _cfg.DEFAULTS["weather"]["tint"]
+    cfg = cfg if isinstance(cfg, dict) else base
+    try:
+        old = int(cfg.get("version") or 0) < int(base.get("version") or 0)
+    except (TypeError, ValueError):
+        old = True
+    if old:                                     # a copy saved before the defaults changed
+        cfg = base
+    off = {k: [1.0, 1.0, 1.0, 0.0, 1.0] for k in ("ground", "sky", "catch")}
+    if not cfg.get("enabled", True):
+        return off
+    dflt = base.get(condition)
+    row = cfg.get(condition, dflt)
+    if not isinstance(dflt, dict):
+        return off
+    row = row if isinstance(row, dict) else dflt
+    out = {k: _tint_entry(row.get(k), dflt[k]) for k in ("ground", "sky", "catch")}
+
+    def num(v, d, lo, hi):
+        try:
+            return max(lo, min(hi, float(v)))
+        except (TypeError, ValueError):
+            return d
+    dark = cfg.get("night_dark") if isinstance(cfg.get("night_dark"), dict) else base["night_dark"]
+    out["night_dark"] = num(dark.get(condition), base["night_dark"].get(condition, 1.0), 0.2, 1.0)
+    out["night_amount"] = num(cfg.get("night_amount"), base["night_amount"], 0.0, 3.0)
+    out["night_light"] = num(cfg.get("night_light"), base["night_light"], 0.1, 2.0)
+    return out
+
+
 def handle(method, path, query, headers, body, log, ip=None):
     """GET /weather -- the weather where the asking phone's trainer is (for the tweak)."""
     import rpc
@@ -162,6 +216,7 @@ def handle(method, path, query, headers, body, log, ip=None):
         r3 = _cfg.get("weather", "rainfx")
         if isinstance(r3, dict):
             out["rainfx"] = r3
+        out["tint"] = tint(w["condition"])
     elif _cfg.get("weather", "enabled", cast=bool) and _last_error[0]:
         out["error"] = _last_error[0]
     return 200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, \

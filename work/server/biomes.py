@@ -179,8 +179,12 @@ def _terrain_biome(lat, lng):
 # 2016 nests: a patch of the map spawns mostly ONE species, and which species
 # rotates on a cycle. We make ~1 in 3 regions a nest, picking from the classic
 # nestable species, and rotate them every `rotation_days`.
-NEST_SPECIES = [1, 4, 7, 25, 133, 147, 66, 63, 129, 92, 41, 74, 60, 72, 98, 116,
-                43, 46, 48, 27, 21, 16, 19, 39, 37, 58, 88, 100, 104, 109]
+# The 2016 nest pool ("Pogo in 2016" PDF, Nests > Which species nested): mostly
+# unevolved species. Dratini, the Hitmons, Lickitung and the regionals were gone
+# after the first migration (July 29, 2016).
+NEST_SPECIES = [1, 4, 7, 25, 23, 27, 29, 32, 35, 37, 39, 43, 46, 50, 52, 58, 63, 66,
+                69, 74, 77, 79, 84, 86, 90, 92, 95, 96, 104, 111, 120, 123, 124, 125,
+                126, 127, 129, 133, 138, 140]
 
 
 def park_nest_species(lat, lng, now_ms, rotation_days=14, share=0.67):
@@ -258,6 +262,32 @@ def rare_pocket(lat, lng, level=12, chance=0.07):
     return (_mix(cid ^ 0x9E3779B97F4A7C15) % 10000) / 10000.0 < max(0.0, min(1.0, chance))
 
 
+# Downtowns that came out green. The area-voted packs (tools/fetch_area_biomes)
+# give a grid point to the SMALLEST polygon covering it, and dense centres often
+# have no landuse=residential at all -- only buildings plus lots of little parks,
+# pitches and grass -- so Tokyo, Kyoto, Krakow came out "grassland" and Seoul
+# "forest": a city that played like a park. A cell packed with named places
+# (shops, cafes, offices) is a city whatever its patches of green say. Measured
+# on the Poland/Japan/Korea packs: green cells sit at a median of 3-16 places per
+# level-12 cell, real city cells in the hundreds to thousands.
+_GREEN = {"grassland", "forest", "wetland", "desert"}
+_CITY_MIN_FORTS = 150
+
+
+def _built_up(cid):
+    """True if the region cell has city-level POI density. The threshold is per
+    level-12 cell, scaled by area for a different spawns.biome_size."""
+    try:
+        import pois
+        lvl = s2sphere.CellId(cid).level()
+        if lvl > 15:
+            return False
+        need = max(1.0, _CITY_MIN_FORTS * 4.0 ** (12 - lvl))
+        return pois.fort_count_under(cid) >= need
+    except Exception:
+        return False
+
+
 def biome_for(lat, lng, level=12, salt=0):
     """The biome at a location. Uses the REAL terrain of the nearest OSM feature
     when we have data; otherwise a deterministic hash so a whole level-`level` S2
@@ -285,6 +315,8 @@ def biome_for(lat, lng, level=12, salt=0):
     if b is None:
         # 3) deterministic hash, so rural gaps are still varied and consistent
         b = BIOME_NAMES[_mix(cid ^ (int(salt) * 0x9E3779B97F4A7C15)) % len(BIOME_NAMES)]
+    if b in _GREEN and _built_up(cid):
+        b = "city"
     with _tlock:
         _cache[cid] = b
     return b

@@ -125,6 +125,11 @@ def _remember_ip(ip, username):
     _ip_user[ip] = username
     _ip_seen[ip] = now
     _user_seen[username] = now
+    try:
+        import friends                # friendship days: both played today
+        friends.seen(username)
+    except Exception:
+        pass
     if not changed and now - _ip_saved[0] < 300:
         return
     _ip_saved[0] = now
@@ -639,8 +644,15 @@ def _build_returns(reqs, username, log):
             log(f"      -> LEVEL_UP_REWARDS level {lvl}: "
                 + ("AWARDED_ALREADY (no popup)" if already else "SUCCESS, items granted"))
         elif rtype == P.RT.FORT_SEARCH:
-            fid, _, _ = P.parse_fort_request(msg)
+            fid, _plat, _plng = P.parse_fort_request(msg)
             import anticheat
+            import world
+            _why = P.fort_search_refusal(fid, _plat, _plng, username)
+            if _why:
+                returns.append(pb.Writer().uint(1, _why).to_bytes())
+                log(f"      -> FORT_SEARCH {fid!r} REFUSED "
+                    + ("(out of range / unknown stop)" if _why == 2 else "(cooldown)"))
+                continue
             if anticheat.too_fast(username, "spin"):
                 # FortSearchResult 3 = IN_COOLDOWN_PERIOD: "try again later", no items
                 returns.append(pb.Writer().uint(1, 3).to_bytes())

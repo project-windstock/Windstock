@@ -68,7 +68,7 @@ mkdir -p /root/backups
 cd /
 tar czf "/root/backups/windstock-$(date -u +%Y%m%d-%H%M).tgz" --ignore-failed-read \
   opt/pogo/data/saves* opt/pogo/data/research_progress* opt/pogo/data/secret.key \
-  opt/pogo/data/gyms.json opt/pogo/data/nominations.json opt/pogo/data/move_picks.json \
+  opt/pogo/data/gyms.json opt/pogo/data/nominations.json opt/pogo/data/move_picks.json opt/pogo/data/community_stops.json \
   opt/windstock-site/data/accounts.json opt/windstock-site/data/windstock.sqlite* \
   opt/windstock-site/.env 2>/dev/null || true
 ls -1t /root/backups/windstock-*.tgz | tail -n +15 | xargs -r rm --

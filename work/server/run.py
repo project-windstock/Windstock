@@ -270,9 +270,7 @@ def main(ui_stream=None):
             import online
             # ONLINE_BIND lets a public box keep the game's own ports on
             # loopback (BIND=127.0.0.1) and expose only this one.
-            if online.start(online_port, os.environ.get("ONLINE_BIND") or os.environ["BIND"]):
-                print(f"  Windstock Online: {redirect_ip}:{online_port}  (type this in the"
-                      f" launcher; forward the port for players outside your network)")
+            online.start(online_port, os.environ.get("ONLINE_BIND") or os.environ["BIND"])
         except OSError as e:
             print(f"!! online port {online_port} unavailable: {e}")
 

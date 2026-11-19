@@ -13,6 +13,16 @@ asking is a website admin:
     POST /windstock/admin/give      {login, pokemon_id, level, cp?, ivs?, quick?, charged?,
                                      shiny?, nickname?}
     POST /windstock/admin/take      {login, uid}
+    GET  /windstock/admin/near?lat=&lng=&r=   forts within r m (default 300, max 1000):
+                                    nomination review and the nominate map
+    POST /windstock/admin/stop      {lat, lng, name, nomination, by, force?}
+                                    an approved website nomination -> a PokeStop
+    POST /windstock/admin/stop/remove {id}
+    POST /windstock/admin/radar     {login, scan?}  the radar card on the player's own
+                                    website profile (helpcenter.py's sweep + cooldown)
+    GET  /windstock/admin/trade_chats?q=   trade-room chat logs, newest first (q = a trainer)
+    GET  /windstock/admin/trade_reports    players' reports from the trade room, open first
+    POST /windstock/admin/trade_report/done {id, done}
 
 `login` is the save name: an email profile's handle or a name login. uids
 travel as strings (64-bit). Nothing here makes a save: an unknown login is an
@@ -428,6 +438,142 @@ def take(login, uid):
     return {"ok": True, "name": name, "cp": int(gone.get("cp") or 0), "fromGym": bool(member)}
 
 
+def _metres(a_lat, a_lng, b_lat, b_lng):
+    import math
+    dy = (a_lat - b_lat) * 111320.0
+    dx = (a_lng - b_lng) * 111320.0 * math.cos(math.radians((a_lat + b_lat) / 2))
+    return math.hypot(dx, dy)
+
+
+def _latlng(d):
+    try:
+        lat, lng = float(d.get("lat")), float(d.get("lng"))
+    except (TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180) or (lat == 0 and lng == 0):
+        return None
+    return lat, lng
+
+
+def _osm_around(lat, lng, radius):
+    """Map-data forts in every level-15 cell touching the square around the point
+    (pois.near only reaches the eight neighbours, ~300 m for sure)."""
+    import math
+    import pois
+    if radius <= 300:
+        return pois.near(lat, lng)
+    try:
+        import s2sphere
+        dlat = radius / 111320.0
+        dlng = radius / (111320.0 * max(0.01, math.cos(math.radians(lat))))
+        rect = s2sphere.LatLngRect.from_point_pair(
+            s2sphere.LatLng.from_degrees(lat - dlat, lng - dlng),
+            s2sphere.LatLng.from_degrees(lat + dlat, lng + dlng))
+        cov = s2sphere.RegionCoverer()
+        cov.min_level = cov.max_level = 15
+        cov.max_cells = 200
+        ids = [c.id() for c in cov.get_covering(rect)]
+    except Exception:
+        return pois.near(lat, lng)
+    idx = pois.forts_by_cell()
+    out = []
+    for cid in ids:
+        out.extend(idx.get(cid) or [])
+    return out
+
+
+def near(lat, lng, radius=300.0, hand_placed=False):
+    """Every fort a player would see around (lat, lng): approved nominations and
+    the (thinned) map data, closest first. Forts hand-placed in the World Manager
+    (places.json -- the owner's home stops) are left off the website's maps and
+    only counted when hand_placed is set, for the too-close check."""
+    import places
+    import pois
+    out = []
+    seen = set()
+    placed = places.get()["forts"]
+    if not hand_placed:
+        placed = [f for f in placed if str(f.get("id", "")).startswith("NOM")]
+    for f in placed + _osm_around(lat, lng, radius):
+        try:
+            m = _metres(lat, lng, float(f["lat"]), float(f["lng"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if m <= radius and f.get("id") not in seen:
+            seen.add(f.get("id"))
+            out.append({"id": str(f.get("id")), "name": str(f.get("name") or ""),
+                        "kind": f.get("kind") or "stop", "lat": f["lat"], "lng": f["lng"],
+                        "metres": round(m)})
+    out.sort(key=lambda f: f["metres"])
+    return {"ok": True, "forts": out[:400]}
+
+
+# Closer than this to another fort and the stop would sit on top of it (the real
+# game allowed one fort per ~70 m level-17 cell). The admin can still force it.
+MIN_GAP_M = 40.0
+
+
+def add_stop(d):
+    import places
+    ll = _latlng(d)
+    if ll is None:
+        return {"ok": False, "error": "That location isn't on the map."}
+    name = " ".join(str(d.get("name") or "").split())[:40]
+    if len(name) < 3:
+        return {"ok": False, "error": "The PokéStop needs a name."}
+    if not d.get("force"):
+        close = [f for f in near(ll[0], ll[1], MIN_GAP_M, hand_placed=True)["forts"]]
+        if close:
+            c = close[0]
+            return {"ok": False, "tooClose": True,
+                    "error": f"{c['name'] or 'Another ' + c['kind']} is only {c['metres']} m away."}
+    fort = places.add_community_stop(ll[0], ll[1], name, d.get("nomination") or "", d.get("by") or "")
+    _log(f"nomination approved: {name!r} at {ll[0]:.6f},{ll[1]:.6f} (fort {fort['id']})")
+    return {"ok": True, "fort": fort}
+
+
+def remove_stop(fort_id):
+    import places
+    fort_id = str(fort_id or "")
+    if not fort_id.startswith("NOM") or not places.remove_community(fort_id):
+        return {"ok": False, "error": "No such nominated PokéStop."}
+    _log(f"nominated stop removed: {fort_id}")
+    return {"ok": True}
+
+
+def radar(login, scan):
+    """The radar on the player's own website profile: the same sweep, cooldown
+    and shiny roll as the Hub's Radar tab (helpcenter.py). The website has
+    already checked who is signed in; `login` is their save name. Without
+    `scan` it only says where they are and how long until the next sweep."""
+    import helpcenter
+    if _player(login) is None:
+        return {"ok": False, "error": "No game save yet. Sign in to the game once first."}
+    login = str(login).strip()
+    wait = helpcenter.radar_cooldown_left(login)
+    if not scan:
+        loc = world.player_location(login)
+        return {"ok": True, "located": bool(loc), "lat": loc[0] if loc else 0.0,
+                "lng": loc[1] if loc else 0.0, "range_m": helpcenter.radar_range_m(),
+                "wait_ms": wait}
+    if wait > 0:
+        return {"ok": False, "wait_ms": wait, "error": "The radar is still recharging."}
+    prev = getattr(world._current, "player", None)
+    try:
+        found = helpcenter._radar_scan(login)          # switches this thread's trainer
+    finally:
+        world._current.player = prev
+    if found is None:
+        return {"ok": False, "wait_ms": 0, "error": "Open the game once so the radar can find you."}
+    shinies = sum(1 for r in found["rows"] if r["shiny"])
+    _log(f"{login} scanned from the website: {len(found['rows'])} nearby"
+         + (f", {shinies} shiny" if shinies else ""))
+    found.pop("art", None)
+    found["ok"] = True
+    found["wait_ms"] = helpcenter.radar_cooldown_left(login)
+    return found
+
+
 def _reply(code, payload):
     return code, {"Content-Type": "application/json", "Cache-Control": "no-store"}, json.dumps(payload).encode()
 
@@ -442,6 +588,21 @@ def handle(method, path, query, body, headers, local):
             return _reply(200, trainer((q.get("login") or [""])[0]))
         if method == "GET" and path == "/windstock/admin/catalog":
             return _reply(200, catalog())
+        if method == "GET" and path == "/windstock/admin/near":
+            ll = _latlng({"lat": (q.get("lat") or [""])[0], "lng": (q.get("lng") or [""])[0]})
+            if ll is None:
+                return _reply(400, {"ok": False, "error": "Bad location."})
+            try:
+                radius = max(50.0, min(1000.0, float((q.get("r") or ["300"])[0])))
+            except ValueError:
+                radius = 300.0
+            return _reply(200, near(ll[0], ll[1], radius))
+        if method == "GET" and path == "/windstock/admin/trade_chats":
+            import trade_chats
+            return _reply(200, trade_chats.rooms((q.get("q") or [""])[0]))
+        if method == "GET" and path == "/windstock/admin/trade_reports":
+            import trade_chats
+            return _reply(200, trade_chats.reports())
         if method == "GET" and path.startswith("/windstock/admin/art/"):
             import monart
             return monart.serve(os.path.splitext(os.path.basename(path))[0])
@@ -463,6 +624,15 @@ def handle(method, path, query, body, headers, local):
                 return _reply(200, reward(login, d))
             if path == "/windstock/admin/take":
                 return _reply(200, take(login, d.get("uid")))
+            if path == "/windstock/admin/radar":
+                return _reply(200, radar(login, bool(d.get("scan"))))
+            if path == "/windstock/admin/stop":
+                return _reply(200, add_stop(d))
+            if path == "/windstock/admin/trade_report/done":
+                import trade_chats
+                return _reply(200, trade_chats.set_done(str(d.get("id") or ""), d.get("done", True)))
+            if path == "/windstock/admin/stop/remove":
+                return _reply(200, remove_stop(d.get("id")))
     except ValueError:
         return _reply(400, {"ok": False, "error": "Bad request."})
     return _reply(404, {"ok": False})

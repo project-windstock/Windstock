@@ -73,17 +73,16 @@ def species_with_models():
 def effective_rate():
     """The shiny rate for the CURRENT world account, right now.
 
-    base x Shiny Charm (permanent, bought once) x Shiny Incense (while it burns).
-    Ported from Kanto, which sells the same pair; the numbers are ours and live
-    in settings.
+    base x Shiny Charm (permanent, bought once) x event bonus. The Shiny Incense
+    does NOT scale this: it only touches the Pokemon it brings itself (set_rate with
+    shiny.incense_spawn_rate, see protocol). Scaling every wild spawn made the
+    ordinary map near-all-shiny while the incense's own stayed at 1 in 10.
     """
     rate = max(0.0, min(1.0, _cfg.get("shiny", "rate", cast=float)))
     try:
         import world
         if world.has_shiny_charm():
             rate *= max(1.0, _cfg.get("shiny", "charm_multiplier", cast=float))
-        if world.shiny_incense_ms_left() > 0:
-            rate *= max(1.0, _cfg.get("shiny", "incense_multiplier", cast=float))
     except Exception:
         pass
     try:
@@ -287,7 +286,7 @@ def handle(method, path, query, headers, body, log, ip=None):
                 "marks": anticheat.enabled()}
         return 200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, \
             json.dumps(body).encode("utf-8")
-    out = {"species": sorted(species_with_models()), "encounter": None, "shiny_uids": []}
+    out = {"species": sorted(species_with_models()), "encounter": None, "shiny_uids": [], "level": 0}
     try:
         import events
         events.for_user(user)           # event times on this trainer's clock...
@@ -325,6 +324,7 @@ def handle(method, path, query, headers, body, log, ip=None):
             out["encounter"] = {k: enc.get(k) for k in ("eid", "pokemon_id", "shiny")}
         world.use(user)
         out["shiny_uids"] = [str(c["uid"]) for c in world.caught() if c.get("shiny")]
+        out["level"] = int(world.current().LEVEL or 1)          # tweak v199: Quick Catch unlocks at 2
         out["charm"] = world.has_shiny_charm()
         out["spoofer"] = bool(world.current().SPOOF)          # anticheat.py
         out["incense_ms"] = world.shiny_incense_ms_left()

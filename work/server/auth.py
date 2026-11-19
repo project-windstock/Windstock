@@ -82,6 +82,8 @@ def _parse(token, kind):
         if not token or len(token) > 512:
             return None
         body, _, sig = token.rpartition(".")
+        if not sig.isascii():                  # compare_digest raises on these
+            return None
         if not hmac.compare_digest(_b64(mac(body.encode("ascii"))), sig):
             return None
         magic, k, name, exp, nonce = body.split(".")

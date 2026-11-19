@@ -200,6 +200,26 @@ def biome_cell(cell_id):
     return None
 
 
+def fort_count_under(cell_id):
+    """How many forts lie inside S2 cell `cell_id` (any level above 15), from the
+    raw table before any thinning. One indexed range scan per pack: a cell's
+    level-15 descendants are exactly the ids in [range_min, range_max], and a
+    cell never straddles the face-4 sign flip. Packs can overlap, so the busiest
+    pack wins rather than the sum."""
+    import s2sphere
+    c = s2sphere.CellId(int(cell_id))
+    lo, hi = s64(c.range_min().id()), s64(c.range_max().id())
+    best = 0
+    for p in paths():
+        try:
+            n = _conn(p).execute("SELECT COUNT(*) FROM forts WHERE cell BETWEEN ? AND ?",
+                                 (lo, hi)).fetchone()[0]
+        except sqlite3.Error:
+            continue
+        best = max(best, int(n or 0))
+    return best
+
+
 def terrain_points():
     pts = []
     for p in paths():

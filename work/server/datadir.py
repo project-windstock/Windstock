@@ -18,7 +18,7 @@ import sys
 # Files and folders older builds wrote beside the .exe. Order doesn't matter;
 # each is moved only if `data/` doesn't already have its own copy.
 LEGACY = ("settings.json", "places.json", "events.json", "gyms.json",
-          "lures.json", "raid.json", "save.json", "nominations.json",
+          "lures.json", "save.json", "nominations.json",
           "server-log.txt", "saves", "photos")
 
 

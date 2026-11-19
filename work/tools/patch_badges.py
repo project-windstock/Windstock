@@ -46,6 +46,10 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import badge_art  # noqa: E402
+import research_buttons  # noqa: E402
+import profile_friends  # noqa: E402
+import loading_screen  # noqa: E402
+import splash_screen  # noqa: E402
 
 # (type, emblem, title, description, value format). Must agree with the server's
 # CUSTOM_BADGES in work/server/protocol.py.
@@ -130,6 +134,17 @@ def _new_object(sf, template, data_dict):
     sf.objects[obj.path_id] = obj
     unitypy_fix.inherit(obj, template)
     obj.save_typetree(data_dict)
+    return obj
+
+
+def _new_raw(sf, template, raw):
+    """A new object of the template's class (a MonoBehaviour, no type tree) holding raw bytes."""
+    obj = copy.copy(template)
+    obj.path_id = max(sf.objects) + 1
+    obj.data = None
+    sf.objects[obj.path_id] = obj
+    unitypy_fix.inherit(obj, template)
+    obj.set_raw_data(raw)
     return obj
 
 
@@ -221,6 +236,8 @@ LOGIN_TEXT = {"ptc_login_button": "Windstock", "ptc_login_title": "Windstock",
                                  "password -- not registered yet? Tap Register at windstock.org."}
 # The form's Register button opens PtcLoginState.signupUrls[<language>].RegistrationUrl.
 REGISTER_URL = "https://windstock.org/register.html"
+FORGOT_URL = "https://windstock.org/login"     # forgot username / forgot password
+AUTH_PROVIDER_GOOGLE = 1           # LoginChoiceGuiController.AuthProviderButton.ButtonProvider
 
 
 def _aligned_str(raw, off):
@@ -238,7 +255,7 @@ def patch_register_url(sa):
     """PtcLoginState (a MonoBehaviour, no type tree) ends in signupUrls: SignupUrls[] of
     {SystemLanguage, RegistrationUrl, ForgotUsenameUrl, ForgotPasswordUrl}, one per language,
     all on club.pokemon.com. Every language's RegistrationUrl becomes the Windstock register
-    page; the forgot links are left alone."""
+    page; both forgot links go to the Windstock login page."""
     hit = 0
     for o in sa.objects.values():
         if o.type.name != "MonoBehaviour":
@@ -263,7 +280,7 @@ def patch_register_url(sa):
         if not all(r[1].startswith("http") for r in rows):
             raise SystemExit(f"PtcLoginState #{o.path_id}: signupUrls don't parse")
         body = struct.pack("<i", count) + b"".join(
-            struct.pack("<i", lang) + _pack_str(REGISTER_URL) + _pack_str(user) + _pack_str(pw)
+            struct.pack("<i", lang) + _pack_str(REGISTER_URL) + _pack_str(FORGOT_URL) + _pack_str(FORGOT_URL)
             for lang, _reg, user, pw in rows)
         body = body[:len(body) - (off - len(raw))] if off > len(raw) else body   # same cut pad
         o.set_raw_data(raw[:start] + body + raw[off:])
@@ -301,6 +318,98 @@ def patch_login_button(sa):
         raise SystemExit(f"PtcButton's Image not found ({hit})")
 
 
+def _go_rect(sa, name):
+    """(GameObject object, its RectTransform's path id) for the one GameObject called name."""
+    gos = [o for o in sa.objects.values() if o.type.name == "GameObject" and o.read().m_Name == name]
+    if len(gos) != 1:
+        raise SystemExit(f"{name}: {len(gos)} GameObjects")
+    for c in gos[0].read_typetree()["m_Component"]:
+        ptr = c["component"] if isinstance(c, dict) and "component" in c else c[1]
+        if sa.objects[ptr["m_PathID"]].type.name == "RectTransform":
+            return gos[0], ptr["m_PathID"]
+    raise SystemExit(f"{name} has no RectTransform")
+
+
+def patch_no_google(sa):
+    """Sign-in is the Windstock account only, so the login choice screen loses its Google
+    button in the data itself -- every build, hooked or not (the tweak / Android agent's
+    plain login hides it at runtime too). LoginChoiceGuiController.authProviderButtons is
+    the array Start walks to show each provider the country allows: the last field, so the
+    MonoBehaviour ends in int count + {PPtr<RectTransform> ButtonRoot, int ButtonProvider}
+    per button. The Google entry (provider 1) is dropped, so Start never turns it back on,
+    and the GoogleButton GameObject is saved inactive."""
+    google_go, google_rt = _go_rect(sa, "GoogleButton")
+    _ptc_go, ptc_rt = _go_rect(sa, "PtcButton")
+    hit = 0
+    for o in sa.objects.values():
+        if o.type.name != "MonoBehaviour":
+            continue
+        raw = o.get_raw_data()
+        at = raw.find(struct.pack("<iq", 0, ptc_rt))
+        if at < 0 or struct.pack("<iq", 0, google_rt) not in raw:
+            continue
+        start = None
+        for idx in range(8):                          # the PTC button may sit at any index
+            s = at - 16 * idx - 4
+            if s >= 0 and idx < struct.unpack_from("<i", raw, s)[0] <= 8 \
+                    and struct.unpack_from("<i", raw, s)[0] * 16 + s + 4 == len(raw):
+                start = s
+                break
+        if start is None:
+            raise SystemExit(f"LoginChoiceGuiController #{o.path_id}: authProviderButtons not last")
+        count = struct.unpack_from("<i", raw, start)[0]
+        rows = [raw[start + 4 + 16 * i:start + 20 + 16 * i] for i in range(count)]
+        keep = [r for r in rows if struct.unpack_from("<i", r, 12)[0] != AUTH_PROVIDER_GOOGLE]
+        if len(keep) != count - 1:
+            raise SystemExit(f"LoginChoiceGuiController #{o.path_id}: {count - len(keep)} Google buttons")
+        o.set_raw_data(raw[:start] + struct.pack("<i", len(keep)) + b"".join(keep))
+        hit += 1
+    if hit != 1:
+        raise SystemExit(f"LoginChoiceGuiController not found ({hit})")
+    tree = google_go.read_typetree()
+    tree["m_IsActive"] = False
+    google_go.save_typetree(tree)
+
+
+COMPASS_Y = {"CompassBack": -110.0, "Needle": -110.0}     # stock -170 (top right, below the status row)
+COMPASS_BACK_ALPHA = bytes.fromhex("986e523f")             # stock CompassBack m_Color.a, ~0.82 (a white disc)
+
+
+def patch_compass(sa):
+    """The map compass (CompassGui) sat on a white disc (CompassBack, an Image at alpha 0.82)
+    and a little low. The disc is made fully transparent -- same Image, no GameObject
+    toggled, so nothing in the controller can turn it back on -- and the disc and the needle
+    (same anchor, same spot) both move up together. Idempotent."""
+    gui = [o for o in sa.objects.values() if o.type.name == "GameObject" and o.read().m_Name == "CompassGui"]
+    if len(gui) != 1:
+        raise SystemExit(f"CompassGui: {len(gui)} GameObjects")
+    for name, y in COMPASS_Y.items():
+        go, rt = _go_rect(sa, name)
+        o = sa.objects[rt]
+        t = o.read_typetree()
+        t["m_AnchoredPosition"]["y"] = y
+        o.save_typetree(t)
+        if name != "CompassBack":
+            continue
+        hit = 0
+        for c in go.read_typetree()["m_Component"]:
+            ptr = c["component"] if isinstance(c, dict) and "component" in c else c[1]
+            mb = sa.objects[ptr["m_PathID"]]
+            if mb.type.name != "MonoBehaviour":
+                continue
+            raw = mb.get_raw_data()
+            at = raw.find(struct.pack("<3f", 1.0, 1.0, 1.0))
+            if at < 0 or len(raw) < at + 16:
+                continue
+            if raw[at + 12:at + 16] == COMPASS_BACK_ALPHA:
+                mb.set_raw_data(raw[:at + 12] + struct.pack("<f", 0.0) + raw[at + 16:])
+                hit += 1
+            elif raw[at + 12:at + 16] == struct.pack("<f", 0.0):
+                hit += 1
+        if hit != 1:
+            raise SystemExit(f"CompassBack's Image not found ({hit})")
+
+
 def patch_pokeball_shakes(sa):
     """PokeballAnimator's Drop state picks 1Shake / 2Shakes / 3Shakes from the NumShakes int
     (Pokeball.GetNumShakes: 4 on a catch, else from CatchPokemonOut.miss_percent). But the
@@ -330,7 +439,139 @@ def patch_pokeball_shakes(sa):
     raise SystemExit("PokeballAnimator not in sharedassets0.assets")
 
 
-def patch_sprites(data_dir):
+GEN2_ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_gen2_icons")
+GEN2_CELL = 128          # icon texels; 128 px at 50 px/unit = the stock 2.56 units
+
+
+def patch_gen2_icons(sa):
+    """Nearby / Nearby details / Pokedex draw pokemon_icon_NNN from one PPtr<Sprite>[]
+    indexed by species number (152 slots, slot 0 null). Species 152..251 had no slot, so
+    they drew a blank square. Add one sprite per Gen 2 icon on a new texture and extend
+    the array."""
+    sprites = {}
+    for o in sa.objects.values():
+        if o.type.name == "Sprite":
+            sprites.setdefault(o.read().m_Name, o)
+    ids = {sprites[f"pokemon_icon_{n:03d}"].path_id for n in range(1, 152)}
+    holder = None
+    for o in sa.objects.values():
+        if o.type.name != "MonoBehaviour":
+            continue
+        raw = o.get_raw_data()
+        hits = sum(1 for i in range(0, len(raw) - 11, 4)
+                   if struct.unpack_from("<i", raw, i)[0] == 0
+                   and struct.unpack_from("<q", raw, i + 4)[0] in ids)
+        if hits >= 100:
+            holder = o
+    if holder is None:
+        raise SystemExit("Nearby pokemon icon list not found in sharedassets0.assets")
+    raw = holder.get_raw_data()
+    first = sprites["pokemon_icon_001"].path_id
+    at = next(i for i in range(0, len(raw) - 11, 4)
+              if struct.unpack_from("<iq", raw, i) == (0, first))
+    start = at - 12                       # slot 0
+    count = struct.unpack_from("<i", raw, start - 4)[0]
+    if count != 152 or struct.unpack_from("<iq", raw, start) != (0, 0):
+        raise SystemExit("unexpected Nearby icon list layout (already patched?)")
+    end = start + 12 * count
+
+    nums = list(range(152, 252))
+    cols = 10
+    tw = th = GEN2_CELL * cols
+    atlas = Image.new("RGBA", (tw, th))
+    cells = {}
+    for i, n in enumerate(nums):
+        im = Image.open(os.path.join(GEN2_ICONS, f"pokemon_icon_{n:03d}.png")).convert("RGBA")
+        im = im.resize((GEN2_CELL, GEN2_CELL), Image.LANCZOS)
+        col, row = i % cols, i // cols
+        atlas.paste(im, (col * GEN2_CELL, th - (row + 1) * GEN2_CELL))
+        cells[n] = (col * GEN2_CELL, row * GEN2_CELL)
+
+    template = sprites["pokemon_icon_001"]
+    tex_template = sa.objects[template.read().m_RD.texture.path_id]
+    tex = tex_template.read_typetree()
+    tex.update({
+        "m_Name": "WindstockGen2Icons", "m_Width": tw, "m_Height": th,
+        "m_CompleteImageSize": tw * th * 4, "m_TextureFormat": 4, "m_MipCount": 1,
+        "m_IsReadable": False, "m_ImageCount": 1,
+        "image data": atlas.transpose(Image.FLIP_TOP_BOTTOM).tobytes(),
+        "m_StreamData": {"offset": 0, "size": 0, "path": ""},
+    })
+    tex_obj = _new_object(sa, tex_template, tex)
+
+    ppu = GEN2_CELL / 2.56
+    half = GEN2_CELL / ppu / 2
+    new_ids = []
+    for n in nums:
+        x, y = cells[n]
+        sp = template.read_typetree()
+        sp["m_Name"] = f"pokemon_icon_{n:03d}"
+        sp["m_Rect"] = {"x": float(x), "y": float(y), "width": float(GEN2_CELL), "height": float(GEN2_CELL)}
+        sp["m_Offset"] = {"x": 0.0, "y": 0.0}
+        sp["m_PixelsToUnits"] = ppu
+        sp["m_IsPolygon"] = False
+        rd = sp["m_RD"]
+        rd["texture"] = {"m_FileID": 0, "m_PathID": tex_obj.path_id}
+        rd["textureRect"] = dict(sp["m_Rect"])
+        rd["textureRectOffset"] = {"x": 0.0, "y": 0.0}
+        rd["settingsRaw"] = 2
+        rd["uvTransform"] = {"x": ppu, "y": x + GEN2_CELL / 2, "z": ppu, "w": y + GEN2_CELL / 2}
+        rd["vertices"] = [{"pos": {"x": vx, "y": vy, "z": 0.0}}
+                          for vx, vy in ((-half, half), (half, half), (-half, -half), (half, -half))]
+        rd["indices"] = [0, 1, 2, 2, 1, 3]
+        new_ids.append(_new_object(sa, template, sp).path_id)
+
+    holder.set_raw_data(raw[:start - 4] + struct.pack("<i", count + len(nums)) + raw[start:end]
+                        + b"".join(struct.pack("<iq", 0, i) for i in new_ids) + raw[end:])
+    return tex_obj.path_id
+
+
+def _gen2_candy_colours(n):
+    """(primary, secondary) candy colours of Gen 2 species n, from its icon: two colour clusters,
+    the darker one is the stripe, the lighter one (pulled towards white) the base."""
+    import numpy as np
+    im = Image.open(os.path.join(GEN2_ICONS, f"pokemon_icon_{n:03d}.png")).convert("RGBA")
+    a = np.asarray(im).astype(float) / 255.0
+    px = a[a[..., 3] > 0.8][:, :3]
+    if len(px) < 10:
+        return (0.6, 0.6, 0.6), (0.9, 0.9, 0.9)
+    lum = px @ np.array([0.299, 0.587, 0.114])
+    c = np.array([px[lum <= np.percentile(lum, 35)].mean(0), px[lum >= np.percentile(lum, 65)].mean(0)])
+    for _ in range(8):
+        lab = np.argmin(((px[:, None, :] - c[None]) ** 2).sum(-1), 1)
+        c = np.array([px[lab == k].mean(0) if (lab == k).any() else c[k] for k in (0, 1)])
+    dark, light = (c[0], c[1]) if c[0] @ [0.299, 0.587, 0.114] <= c[1] @ [0.299, 0.587, 0.114] else (c[1], c[0])
+    mean = px.mean(0)
+    sat = lambda v, k: np.clip(mean_of(v) + (v - mean_of(v)) * k, 0, 1)
+    mean_of = lambda v: np.full(3, v.mean())
+    dark = sat(dark, 1.25)
+    light = np.clip(sat(light, 1.1) * 0.7 + 0.3, 0, 1)
+    return tuple(dark), tuple(light)
+
+
+def patch_gen2_candy(sa):
+    """PokemonCandySpritesService.candyColor[] is indexed by family id (152 entries, 0..151); a
+    Gen 2 family reads past the end and gets the default pink/blue candy. Add 100 entries."""
+    holder = None
+    for o in sa.objects.values():
+        if o.type.name != "MonoBehaviour":
+            continue
+        raw = o.get_raw_data()
+        if len(raw) == 4900 and struct.unpack_from("<i", raw, 32)[0] == 152:
+            fl = struct.unpack_from("<8f", raw, 36 + 32)
+            if all(0 <= x <= 1.001 for x in fl):
+                holder = o
+    if holder is None:
+        raise SystemExit("candy colour table not found in sharedassets0.assets")
+    raw = holder.get_raw_data()
+    extra = b""
+    for n in range(152, 252):
+        p1, p2 = _gen2_candy_colours(n)
+        extra += struct.pack("<8f", *p1, 1.0, *p2, 1.0)
+    holder.set_raw_data(raw[:32] + struct.pack("<i", 252) + raw[36:] + extra)
+
+
+def patch_sprites(data_dir, hud_buttons=False, friends_menu=False):
     env = UnityPy.load(os.path.join(data_dir, "sharedassets0.assets"),
                        os.path.join(data_dir, "globalgamemanagers.assets"))
     sa = _file(env, "sharedassets0.assets")
@@ -385,20 +626,20 @@ def patch_sprites(data_dir):
     })
     tex_obj = _new_object(sa, atlas_tex_obj, tex)
 
-    def make_sprite(template, name, x, y):
+    def make_sprite(template, name, x, y, size=SIZE, tex_pid=None):
         sp = template.read_typetree()
         ppu = float(sp.get("m_PixelsToUnits") or PPU)
-        half = SIZE / ppu / 2
+        half = size / ppu / 2
         sp["m_Name"] = name
         # not packed: for an unpacked sprite the rect IS where it sits in the texture
-        sp["m_Rect"] = {"x": float(x), "y": float(y), "width": float(SIZE), "height": float(SIZE)}
+        sp["m_Rect"] = {"x": float(x), "y": float(y), "width": float(size), "height": float(size)}
         sp["m_Offset"] = {"x": 0.0, "y": 0.0}
         rd = sp["m_RD"]
-        rd["texture"] = {"m_FileID": 0, "m_PathID": tex_obj.path_id}
+        rd["texture"] = {"m_FileID": 0, "m_PathID": tex_pid or tex_obj.path_id}
         rd["textureRect"] = dict(sp["m_Rect"])
         rd["textureRectOffset"] = {"x": 0.0, "y": 0.0}
         rd["settingsRaw"] = 2              # not packed, rectangle mode, full-rect mesh
-        rd["uvTransform"] = {"x": ppu, "y": x + SIZE / 2, "z": ppu, "w": y + SIZE / 2}
+        rd["uvTransform"] = {"x": ppu, "y": x + size / 2, "z": ppu, "w": y + size / 2}
         rd["vertices"] = [{"pos": {"x": vx, "y": vy, "z": 0.0}}
                           for vx, vy in ((-half, half), (half, half), (-half, -half), (half, -half))]
         rd["indices"] = [0, 1, 2, 2, 1, 3]
@@ -447,11 +688,61 @@ def patch_sprites(data_dir):
     service.set_raw_data(raw[:sets_at] + struct.pack("<i", len(blobs)) + b"".join(blobs) + tail)
 
     patch_store_sprites(sa, gg, gg_fid, shop_sprites, buff_sprites)
+
+    # the map's Research + Hub buttons, as Unity UI on the Nearby box (research_buttons.py)
+    def hud_sprites(im, cells, cell):
+        t = atlas_tex_obj.read_typetree()
+        t.update({
+            "m_Name": research_buttons.TEX_NAME, "m_Width": im.width, "m_Height": im.height,
+            "m_CompleteImageSize": im.width * im.height * 4, "m_TextureFormat": 4, "m_MipCount": 1,
+            "m_IsReadable": False, "m_ImageCount": 1,
+            "image data": im.transpose(Image.FLIP_TOP_BOTTOM).tobytes(),
+            "m_StreamData": {"offset": 0, "size": 0, "path": ""},
+        })
+        hud_tex = _new_object(sa, atlas_tex_obj, t)
+        return {name: make_sprite(store_template, f"Hud_Windstock_{name}", x, y, cell, hud_tex.path_id)
+                for name, (x, y) in cells.items()}
+    if hud_buttons:                  # iOS only: the tweak switches them on and takes the taps
+        research_buttons.patch(sa, lambda tpl, d: _new_object(sa, tpl, d),
+                               lambda tpl, raw: _new_raw(sa, tpl, raw), hud_sprites)
+    # the profile menu's FRIENDS entry beside Journal / Customize (profile_friends.py)
+    def friends_sprite(template, im, name):
+        t = atlas_tex_obj.read_typetree()
+        t.update({
+            "m_Name": name, "m_Width": im.width, "m_Height": im.height,
+            "m_CompleteImageSize": im.width * im.height * 4, "m_TextureFormat": 4, "m_MipCount": 1,
+            "m_IsReadable": False, "m_ImageCount": 1,
+            "image data": im.transpose(Image.FLIP_TOP_BOTTOM).tobytes(),
+            "m_StreamData": {"offset": 0, "size": 0, "path": ""},
+        })
+        tex = _new_object(sa, atlas_tex_obj, t)
+        return make_sprite(template, name, 0, 0, im.width, tex.path_id)
+    if friends_menu:                 # the tweak / Android agent takes the tap and opens Friends
+        profile_friends.patch(sa, lambda tpl, d: _new_object(sa, tpl, d),
+                              lambda tpl, raw: _new_raw(sa, tpl, raw), friends_sprite)
+    # the loading screen: the Gengar art and an orange bar (loading_screen.py)
+    gg_classes = {o.path_id: o.read().m_ClassName for o in gg.objects.values() if o.type.name == "MonoScript"}
+
+    def script_class(mb):
+        fid, pid = struct.unpack_from("<iq", mb.get_raw_data(), 16)
+        return gg_classes.get(pid) if fid == gg_fid else None
+    loading_screen.patch(sa, lambda tpl, d: _new_object(sa, tpl, d), atlas_tex_obj, store_template, script_class)
+    # 0.71's gym screens, copied 1:1 (transplant_071.py) -- raids / gyms v2 builds only
+    if os.environ.get("WS_GYMS071"):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "port071", "tools"))
+        import transplant_071
+        transplant_071.patch_gym_screens(sa, gg, gg_fid, lambda tpl, d: _new_object(sa, tpl, d),
+                                         lambda tpl, raw: _new_raw(sa, tpl, raw), atlas_tex_obj, store_template,
+                                         report=lambda m: print("  gyms071: " + m))
     patch_incense_material(sa)
     patch_menu_blackout(sa)
     patch_login_button(sa)
+    patch_no_google(sa)
     patch_register_url(sa)
     patch_pokeball_shakes(sa)
+    patch_compass(sa)
+    patch_gen2_icons(sa)
+    patch_gen2_candy(sa)
     _write(os.path.join(data_dir, "sharedassets0.assets"), sa.save())
     return service.path_id, tex_obj.path_id, new_sets
 
@@ -636,12 +927,13 @@ def patch_app(app):
             shutil.copy2(os.path.join(data, name), keep)
             print(f"kept pristine {name} in {pristine}")
         shutil.copy2(keep, os.path.join(data, name))
-    svc, tex, sets = patch_sprites(data)
+    svc, tex, sets = patch_sprites(data, hud_buttons=True, friends_menu=True)
     print(f"sharedassets0: BadgeService #{svc}, texture #{tex}, "
           + ", ".join(f"type {bt} -> sprites {ids[1:]}" for bt, ids in sets))
-    n, _files = patch_strings(data, LINKS_IOS)
+    n, _files = patch_strings(data, dict(LINKS_IOS, **profile_friends.STRINGS))
     print(f"text: {n} strings added ('general' + 'items')")
     verify(data)
+    splash_screen.patch_app(app)
 
 
 def verify(data_dir):
@@ -661,6 +953,15 @@ def verify(data_dir):
                   and o.read().m_Name.startswith("Store_Windstock_") and o.read().image.getextrema()[3][1] > 0)
     assert shop_ok == len(SHOP_ITEMS) + len(BUFF_SPRITES), f"only {shop_ok} store sprites render"
     ok += shop_ok
+    art = [o.read() for o in sf.objects.values() if o.type.name == "Sprite"
+           and o.read().m_Name in ("Windstock_LoadingArt", "Windstock_LoadingBarFill")]
+    assert len(art) == 2 and all(a.image.getextrema()[0][1] > 0 for a in art), "loading screen sprites don't render"
+    art_ids = {o.path_id for o in sf.objects.values() if o.type.name == "Sprite"
+               and o.read().m_Name in ("Windstock_LoadingArt", "Windstock_LoadingBarFill")}
+    used = sum(1 for o in sf.objects.values() if o.type.name == "MonoBehaviour"
+               and any(struct.pack("<iq", 0, i) in o.get_raw_data() for i in art_ids))
+    assert used == 2, f"loading screen sprites used by {used} Images, not 2"
+    ok += 2
     want = {"general": [f"{bt}_title" for bt, *_ in BADGES],
             "items": [f"{stem}.1_title" for stem, *_ in SHOP_ITEMS]
                      + [f"{DISPLAY_ITEMS[stem][1]}_name" for stem, *_ in SHOP_ITEMS]}
@@ -681,6 +982,8 @@ def verify(data_dir):
     assert any(
         REGISTER_URL.encode() in o.get_raw_data() for o in sf.objects.values()
         if o.type.name == "MonoBehaviour"), "Register button still opens club.pokemon.com"
+    assert not any(o.read_typetree()["m_IsActive"] for o in sf.objects.values()
+                   if o.type.name == "GameObject" and o.read().m_Name == "GoogleButton"), "Google button still on"
     print(f"verified: {ok} sprites render, strings decrypt, Register opens {REGISTER_URL}")
 
 
@@ -728,14 +1031,20 @@ def patch_apk(src, out, key=SIGN_KEY, crt=SIGN_CRT):
         if any(o.type.name == "Texture2D" and o.peek_name() == TEX_NAME for o in sa.objects.values()):
             raise SystemExit(f"{src} is already patched -- give the unpatched APK")
         del sa
-        svc, tex, sets = patch_sprites(data)
+        svc, tex, sets = patch_sprites(data, hud_buttons=True, friends_menu=True)   # the agent switches them on / opens Friends
         print(f"sharedassets0: BadgeService #{svc}, texture #{tex}")
-        n, table_files = patch_strings(data, LINKS_ANDROID)
+        n, table_files = patch_strings(data, dict(LINKS_ANDROID, **profile_friends.STRINGS))
         print(f"text: {n} strings added to {[os.path.basename(f) for f in table_files]}")
         verify(data)
 
         new_sa = open(os.path.join(data, "sharedassets0.assets"), "rb").read()
         replaced = {os.path.basename(f): open(f, "rb").read() for f in table_files}
+        # the Windstock splash: same-size pixels, so the pieces keep their sizes
+        gg_path = os.path.join(data, "globalgamemanagers.assets")
+        new_gg = splash_screen.patch_gg(gg_path, splash_screen.stock_pixels(gg_path))
+        for k, i in sorted(pieces["globalgamemanagers.assets"], key=lambda t: t[0]):
+            replaced[f"globalgamemanagers.assets.split{k}"] = new_gg[k * SPLIT:(k + 1) * SPLIT]
+        replaced["splash.png"] = splash_screen.splash_png()
         old_sa = {i.filename for _, i in pieces.get("sharedassets0.assets", [])}
         sa_template = pieces["sharedassets0.assets"][0][1] if "sharedassets0.assets" in pieces else None
         unsigned = os.path.join(work, "unsigned.apk")

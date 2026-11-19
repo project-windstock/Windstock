@@ -40,6 +40,7 @@ COUNTRIES = {
     "Latvia": "europe/latvia", "Lithuania": "europe/lithuania",
     "Brazil": "south-america/brazil", "Argentina": "south-america/argentina",
     "Japan": "asia/japan", "South Korea": "asia/south-korea", "India": "asia/india",
+    "Malaysia, Singapore & Brunei": "asia/malaysia-singapore-brunei",
     "Australia": "australia-oceania/australia",
     "New Zealand": "australia-oceania/new-zealand",
     "South Africa": "africa/south-africa",

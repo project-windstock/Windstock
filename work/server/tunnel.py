@@ -45,7 +45,7 @@ SERVER_NAME = "pgorelease.nianticlabs.com"
 # require a newer one (settings launcher.min_build): the game's login then says
 # "update", and the launcher's Play button opens the downloads page instead.
 # Bump it whenever a release must replace the one before on the public server.
-LAUNCHER_BUILD = 2
+LAUNCHER_BUILD = 4
 CONNECT_TIMEOUT = 12
 READ_TIMEOUT = 60
 
@@ -352,6 +352,14 @@ class Proxy(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else None
         if self.path == "/windstock/tunnel":
             return self._status()
+        if self.path.startswith("/glm/"):
+            # The map's tiles: fetched from Google right here on the phone and
+            # recoloured (gmm.py), never sent through the game server.
+            import gmm
+            path, _, query = self.path.partition("?")
+            status, hdrs, out = gmm.handle(self.command, path, query, self.headers,
+                                           body, _log)
+            return self._answer(status, out, list(hdrs.items()))
 
         ctx = _context()
         if ctx is None:

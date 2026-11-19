@@ -29,9 +29,9 @@ DEFAULTS = {
         "xp_per_catch": 100,
         "candy_per_catch": 3,
         "stardust_per_catch": 100,
-        "xp_nice_throw": 500,
-        "xp_great_throw": 1000,
-        "xp_excellent_throw": 2000,
+        "xp_nice_throw": 10,         # 2016: Nice 10, Great 50, Excellent 100, Curveball 10
+        "xp_great_throw": 50,
+        "xp_excellent_throw": 100,
         "xp_curveball": 10,
         "xp_new_species": 500,      # first catch/hatch of a species (2016 value)
         # Ditto hides as a common Pokemon (Nov 2016: Pidgey, Rattata, Zubat,
@@ -39,6 +39,11 @@ DEFAULTS = {
         "ditto_chance": 0.02,
         "ditto_disguises": [16, 19, 41, 129],
         "fast_catch": False,        # true = one throw, one wobble, no escapes
+        # true = the 2016 catch formula: each species' own capture and flee rate from
+        # the game master, scaled by its level (Pidgey easy, Dragonite 4%, Abra flees
+        # 99% of break-outs). base_catch_rate / flee_chance / razz_flee_mult are then
+        # unused. false = the older Windstock curve below.
+        "formula_2016": True,
         "base_catch_rate": 0.55,    # chance a Poke Ball holds a weak Pokemon
         "flee_chance": 0.12,        # chance it runs off after breaking out
         "razz_capture_mult": 1.8,   # how much a Razz Berry helps
@@ -139,7 +144,7 @@ DEFAULTS = {
         # heal back to full if it is left alone (0 = never heals).
         "defender_heal_minutes": 30,
         "defender_coins": 20,
-        "max_defenders": 6,
+        "max_defenders": 10,          # 2016: a level-10 gym held 10
         # Rival defenders for gyms nobody holds. Without them a gym is EMPTY,
         # and an empty gym cannot be battled at all -- the client only offers
         # to deploy into it, which is why gym battles did nothing on a fresh
@@ -157,10 +162,39 @@ DEFAULTS = {
         "defender_bonus_stardust": 500,
         "defender_bonus_max_gyms": 10,
         "defender_bonus_cooldown_hours": 21,
+        # The 0.67-0.71 gym system (gymv2.py). Off = the 2016 prestige gyms above.
+        # On: 6 slots, one Pokemon per trainer and no duplicate species, no
+        # training or recall, motivation (CP drops as it falls; a defender beaten
+        # at 0 goes home), Razz Berries to feed, 1 coin per 10 min defended paid on
+        # return (50/day), spinnable gyms and bronze/silver/gold gym badges.
+        # Niantic sent these numbers from its server, not the APK: late-2017 values.
+        "v2": False,
+        "v2_slots": 6,
+        "v2_max_gyms_per_trainer": 20,
+        "v2_motivation_decay_per_hour": 0.072,   # full to empty in ~14 h untouched
+        "v2_defeat_motivation_loss": 0.34,       # three losses empty a full heart
+        "v2_min_cp_fraction": 0.2,               # CP at 0 motivation
+        "v2_berry_motivation": 0.3,              # one Razz Berry
+        "v2_berry_stardust": 20,
+        "v2_feed_cooldown_seconds": 30,          # per defender, per trainer
+        "v2_feed_limit": 10,                     # berries per gym...
+        "v2_feed_window_minutes": 30,            # ...per this many minutes
+        "v2_coin_minutes": 10,                   # 1 coin per this many minutes held
+        "v2_coins_daily_cap": 50,
+        "v2_spin_team_bonus": 1,                 # extra item spinning your team's gym
+        "v2_badge_targets": [500, 4000, 30000],  # bronze, silver, gold
+        "v2_badge_battle_per_cp": 0.01,          # badge points per defender CP beaten
+        "v2_badge_defend_per_minute": 1.0,
+        "v2_badge_berry": 10,
+        "v2_badge_deploy": 100,
+        "v2_badge_raid": 1000,
         # Prestige economy: how fast training raises a gym and attacking drains it.
         "prestige_gain_mult": 1.0,
         "prestige_loss_mult": 1.0,
-        "battle_win_coins": 0,          # coins for winning a gym battle (0 = none)
+        # PokeCoins for knocking out the last defender of a gym (attacking or
+        # training), up to battle_win_coins_daily_cap a day per trainer (0 = no cap).
+        "battle_win_coins": 3,
+        "battle_win_coins_daily_cap": 30,
     },
     "spawns": {
         "per_l15_cell": 20,         # wild Pokemon per level-15 cell (~300m across)
@@ -183,6 +217,12 @@ DEFAULTS = {
         "min_cp": 100,
         "max_cp": 1200,
         "allow_legendaries": False,
+        # Generation 2 (#152-251). OFF by default: Gen 2 is still experimental. On =
+        # Gen 2 spawns, Pokedex slots and eggs while its model bundles are installed.
+        # (The launcher's Server tab has a switch for this.)
+        "gen2_enabled": False,
+        # Share of wild spawns that are Gen 2 while gen2_enabled is on.
+        "gen2_share": 0.3,
         # true = spawn exactly like 2016: real per-species rates (Pidgey ~16% ...
         # Lapras 0.006%, no wild Ditto/legendaries), regionals on their own
         # continent, and wild levels up to your trainer level (max 30) with the
@@ -225,7 +265,14 @@ DEFAULTS = {
         "park_nest_share": 0.67,
         # Chance a spawn in a nesting park is the nest species (the rest are
         # normal biome spawns, so a nest is a strong bias, not the only thing).
-        "nest_chance": 0.6,
+        "nest_chance": 0.75,
+        # Spawns this close to a park stop (metres) belong to that park's nest --
+        # not just the park-named stops' own spawn points, which left most of a
+        # park spawning random Pokemon. 0 = only park-named stops' spawns.
+        "nest_radius_m": 150,
+        # With real park outlines (data/parks/*.sqlite), parks smaller than this
+        # (square metres) aren't nests -- a pocket park or a lawn isn't one.
+        "nest_min_area_m2": 10000,
         # The old model: ~1 in 8 whole ~3 km regions is a nest. Off -- nests are
         # in parks now.
         "region_nests": False,
@@ -242,7 +289,8 @@ DEFAULTS = {
     },
     "eggs": {
         "max_eggs": 9,              # egg bag size
-        "hatch_xp": 200,            # XP for hatching any egg (2016 value)
+        "hatch_xp": 200,            # fallback XP for hatching an egg
+        "hatch_xp_by_km": {"2": 200, "5": 500, "10": 1000},   # 2016 hatch XP by egg
         "drop_chance": 0.35,        # chance a PokeStop spin gives an egg
         # How often each egg tier drops (relative weights), and what can hatch from
         # each. Empty species list = the built-in pool for that tier.
@@ -264,9 +312,9 @@ DEFAULTS = {
         "enabled": True,
         # the speed lock: above these, spins fail, catches break free and walked
         # distance (eggs, km) doesn't count. 0 = no limit. Spoofers are exempt (marked).
-        "spin_max_mph": 35,
-        "catch_max_mph": 35,
-        "walk_max_mph": 15,
+        "spin_max_mph": 25,          # 2016 PokeStop lock: reported 18-30 mph
+        "catch_max_mph": 25,         # 2016: spawns hidden at ~25 mph
+        "walk_max_mph": 6.5,         # 2016 egg distance cap ~10.5 km/h
     },
     # The launcher a player needs for the public server. 0 = any launcher. Above the
     # tunnel's LAUNCHER_BUILD (tunnel.py), older launchers are told to update, with a
@@ -279,19 +327,19 @@ DEFAULTS = {
         "lucky_egg_minutes": 30,    # double XP while it burns
         "incense_minutes": 30,      # extra wild Pokemon around you
         "incense_extra_spawns": 6,  # (unused since 2026-09-25: see incense_spawn_seconds)
-        "incense_spawn_seconds": 30,       # a burning Incense brings one Pokemon this often
+        "incense_spawn_seconds": 60,       # a burning Incense brings one Pokemon this often
         "incense_spawn_life_seconds": 30,  # ...and each one flees this long after it appears
         "incense_spawn_distance_m": 5,     # ...within this many metres of the trainer
-        "incense_walk_m": 25,              # ...once you have walked this far since the
+        "incense_walk_m": 200,              # ...once you have walked this far since the
                                            # last one (0 = no walking needed)
-        "incense_still_seconds": 60,       # ...or, standing still, one this often
+        "incense_still_seconds": 300,       # ...or, standing still, one this often
                                            # (0 = walking only)
         "lure_minutes": 30,         # a Lure on a PokeStop
         "lure_extra_spawns": 4,     # extra Pokemon around a lured stop
-        "lure_pokemon_seconds": 90, # the Pokemon sitting ON a lured stop changes this often
+        "lure_pokemon_seconds": 180,   # 2016: ~1 Pokemon every 3 min, 10 per Lure # the Pokemon sitting ON a lured stop changes this often
         # true = luring an already-lured stop ADDS its time instead of being refused,
         # so a group can keep one stop lit all day ("lure party").
-        "lure_stacks": True,
+        "lure_stacks": False,
         "lure_max_minutes": 180,    # ...up to this much banked time
     },
     "pokemon": {
@@ -317,8 +365,11 @@ DEFAULTS = {
         # 2016 XP: per defender you beat -- 50 training your own team's gym, 100
         # attacking someone else's -- plus 150 for taking the whole gym down.
         "train_xp": 50,
+        # true = training XP follows the researched 2016 formula: 50 x (defender CP /
+        # your CP), max 100, at or below its CP; 31 x ratio - 5 (min 10) above it.
+        "train_xp_2016": True,
         "battle_xp": 100,
-        "gym_win_xp": 150,
+        "gym_win_xp": 50,            # 2016: +50 for beating every defender
         "raid_xp": 1000,            # beating a raid boss (raids weren't in 2016)
         # This client (measured) only enters combat for TRAINING-type gym battles;
         # a NORMAL (attack an enemy gym) battle opens then freezes -- you can't
@@ -327,20 +378,11 @@ DEFAULTS = {
         # working natively.
         "attack_as_training": True,
     },
-    "raids": {
-        "boss_hp_multiplier": 10.0,
-        "boss_damage_multiplier": 0.15,
-        "respawn_minutes": 5.0,
-        "min_damage_percent": 3.0,
-        "catch_minutes": 10.0,
-        "raid_seconds": 180.0,
-        "countdown_seconds": 10.0,
-    },
     "shiny": {
         "enabled": True,
         "rate": 0.0022,             # ~1 in 450, the real game's base shiny rate
         "charm_multiplier": 2.0,    # Shiny Charm: permanent, bought once
-        "incense_multiplier": 10.0, # Shiny Incense: while it burns
+        "incense_multiplier": 10.0, # unused: the incense only boosts its own spawns
         "incense_minutes": 30.0,
         "incense_spawn_rate": 0.1,  # Shiny Incense: chance each Pokemon IT brings is shiny
     },
@@ -362,15 +404,20 @@ DEFAULTS = {
     "daily": {
         "enabled": True,
         "catch_xp": 500,
-        "catch_dust": 500,
+        "catch_dust": 600,
         "catch7_xp": 2000,
-        "catch7_dust": 2000,
+        "catch7_dust": 2400,
         "catch7_items": {"2": 5},
         "spin_xp": 500,
-        "spin_dust": 500,
+        "spin_dust": 0,              # 2016: the first spin gave XP + items, no Stardust
         "spin7_xp": 2000,
-        "spin7_dust": 2000,
+        "spin7_dust": 0,
         "spin7_items": {"2": 5, "101": 3},
+        # PokeCoins for the first catch / first spin of the day (and every 7th day)
+        "catch_coins": 5,
+        "catch7_coins": 20,
+        "spin_coins": 5,
+        "spin7_coins": 20,
     },
     "halloween": {
         # The look patched clients (iOS tweak v157+) put on while an event whose
@@ -425,6 +472,33 @@ DEFAULTS = {
                    "shade_cloudy": 0.24, "shade_windy": 0.10,
                    "shade_partly_cloudy": 0.08, "shade_night": 0.25,
                    "shade_distance": 0.3, "fog_distance": 1.0},
+        # v200: the weather's colour on the ground, the sky and the catch backdrop
+        # (iOS tweak v200+). Per weather: [colour, amount 0..1, light]; amount 0 =
+        # the game's own picture, light = brightness (1 = as the game drew it).
+        # night (tweak v201): after dark each tint's amount x night_amount and light x
+        # night_light; night_dark per weather dims the game's night light (1 = as is).
+        # "version": saved copies older than the current defaults are replaced by them
+        # (v205: snow got rain's old pale ground, rain a darker one, catch its own).
+        "tint": {"version": 2, "enabled": True, "night_amount": 1.3, "night_light": 0.72,
+                 "night_dark": {"sunny": 1.0, "clear": 1.0, "partly_cloudy": 0.92, "cloudy": 0.82,
+                                "rainy": 0.68, "snow": 0.95, "fog": 0.82, "windy": 0.92},
+                 # ground = the map, catch = the catch screen's grass and trees
+                 "sunny":         {"ground": ["#FFE8A8", 0.15, 1.04], "sky": ["#FFFFFF", 0.0, 1.0],
+                                   "catch": ["#FFE8A8", 0.15, 1.04]},
+                 "clear":         {"ground": ["#FFFFFF", 0.0, 1.0],   "sky": ["#FFFFFF", 0.0, 1.0],
+                                   "catch": ["#FFFFFF", 0.0, 1.0]},
+                 "partly_cloudy": {"ground": ["#B8C7B8", 0.18, 0.97], "sky": ["#BAC7D6", 0.25, 1.0],
+                                   "catch": ["#B8C7B8", 0.18, 0.97]},
+                 "cloudy":        {"ground": ["#8FA399", 0.45, 0.92], "sky": ["#A8B5BF", 0.60, 0.95],
+                                   "catch": ["#8FA399", 0.45, 0.92]},
+                 "rainy":         {"ground": ["#4D666B", 0.85, 0.50], "sky": ["#7D8A99", 0.75, 0.80],
+                                   "catch": ["#5E8087", 0.70, 0.80]},
+                 "snow":          {"ground": ["#5E8087", 0.70, 0.80], "sky": ["#D9E0EB", 0.60, 1.0],
+                                   "catch": ["#F2F7FF", 0.85, 1.25]},
+                 "fog":           {"ground": ["#C9D4D6", 0.55, 1.0],  "sky": ["#D6DBDE", 0.80, 1.05],
+                                   "catch": ["#C9D4D6", 0.55, 1.0]},
+                 "windy":         {"ground": ["#C7D9B0", 0.12, 1.0],  "sky": ["#CCD9E6", 0.10, 1.0],
+                                   "catch": ["#C7D9B0", 0.12, 1.0]}},
     },
     "radar": {
         # Seconds you must wait between radar sweeps -- the Help Center's radar,
@@ -472,6 +546,9 @@ DEFAULTS = {
         # grind (500 is supported). Levels 1-40 always use the genuine 2016 XP
         # table -- anything above is generated, see world.LEVEL_XP.
         "max_level": 40,
+        # Set once the "Pogo in 2016" numbers (VALUES_2016 below) have been applied
+        # to this settings.json. Delete it to apply them again.
+        "values_2016": True,
         # Shape of the generated curve past 40:
         #   xp(L) = xp(40) + step*(L-40) + accel*(L-40)^2
         # The defaults land level 500 at ~1.998 billion XP, just under the
@@ -611,6 +688,11 @@ _README = [
     "   defender_bonus_coins/stardust  Shop shield payout per gym held",
     "   defender_bonus_max_gyms ...... cap on gyms the shield pays for",
     "   defender_bonus_cooldown_hours  how often the shield can be collected",
+    "   v2 ................... the 0.67-0.71 gym system (gymv2.py) instead of prestige:",
+    "                          6 slots, motivation + berries, coins per time held,",
+    "                          gym spins and badges. The v2_* keys tune it.",
+    "   battle_win_coins ..... PokeCoins for beating a whole gym (0 = none)",
+    "   battle_win_coins_daily_cap  most a trainer earns that way per day (0 = no cap)",
     "",
     "spawns:",
     "   refresh_minutes ...... how often all wild Pokemon change",
@@ -629,6 +711,9 @@ _README = [
     "                          on a cycle (like the real game's nests)",
     "   park_nest_share ...... 0..1 share of parks that are nests each cycle",
     "   nest_chance .......... 0..1 chance a spawn in a nest is the nest species",
+    "   nest_radius_m ........ spawns this close to a park stop are in its nest",
+    "                          (only where there's no park outline data)",
+    "   nest_min_area_m2 ..... smallest park (m2) that can be a nest",
     "   region_nests ......... true = also the old whole-region (~3 km) nests",
     "   nest_rotation_days ... how often a nest rotates species (2016 was ~14);",
     "                          migrations land on Thursdays 00:00 UTC for 7 or 14",
@@ -693,33 +778,17 @@ _README = [
     "   gym_win_xp ........... extra XP for taking down a whole Gym",
     "   raid_xp .............. XP for beating a raid boss",
     "",
-    "raids:  (Raid mode in the World Manager -- multiplayer bosses)",
-    "   boss_hp_multiplier ... the boss has this many times its normal HP, in ONE",
-    "                          pool shared by every trainer fighting it",
-    "   boss_damage_multiplier  the boss's counter-attacks do this fraction of their",
-    "                          normal damage (1.0 = full; a CP 9999 boss one-shots",
-    "                          most Pokemon at full strength)",
-    "   respawn_minutes ...... after it falls, the gym's boss comes back at full HP",
-    "                          this many minutes later",
-    "   min_damage_percent ... share of the boss's HP a trainer must deal to get",
-    "                          the catch (stops a single last-second tap counting)",
-    "   catch_minutes ........ how long the dropped boss stays catchable",
-    "   raid_seconds ......... raid timer shown on the raid screen; when it runs out",
-    "                          the raid fails and the boss heals to full",
-    "   countdown_seconds .... lobby countdown after someone presses Start",
-    "",
     "shiny:  (shiny Pokemon -- only species with a shiny model, see make_shiny_bundle.py)",
     "   enabled .............. false = no shinies",
     "   rate ................. chance a spawn is shiny (0.0022 = ~1 in 450). Decided ONCE",
     "                          per spawn, so re-tapping or re-finding it never rerolls",
     "   charm_multiplier ..... Shiny Charm (shop, bought once, permanent) scales the rate",
-    "   incense_multiplier ... Shiny Incense (shop) scales the rate while it burns; it",
-    "                          stacks with the charm, and only affects spawns you meet",
-    "                          while it is running",
+    "   incense_multiplier ... unused (the Shiny Incense no longer scales ordinary",
+    "                          spawns -- only its own, see incense_spawn_rate)",
     "   incense_minutes ...... how long a Shiny Incense lasts",
     "   incense_spawn_rate ... a Shiny Incense also brings Pokemon like an Incense does",
     "                          (boosts.incense_spawn_seconds); each one it brings is shiny",
-    "                          this often (0.1 = 1 in 10)",
+    "                          this often (0.1 = 1 in 10), never less than the normal rate",
     "",
     "trading:  (Pokemon trades between trainers, made in Discord through Windbot)",
     "   enabled .............. false = no trades",
@@ -741,6 +810,7 @@ _README = [
     "   spin_xp / spin_dust .. first PokeStop spin of the day",
     "   spin7_xp / spin7_dust / spin7_items      ...and every 7th day in a row",
     "   the *_items are {\"item id\": count} -- 2 = Great Ball, 101 = Potion",
+    "   catch_coins / spin_coins / catch7_coins / spin7_coins   PokeCoins, same days",
     "",
     "halloween:  (the map's look during a Halloween-themed event; iOS tweak v157+)",
     "   night_all_day ........ true = night map and night music at any hour",
@@ -776,6 +846,13 @@ _README = [
     "                          shade_partly_cloudy = how dark the scene gets by day",
     "                          (0..0.85), shade_night = share of that after dark;",
     "                          fog_distance = scales the fog (0.5 = twice as close)",
+    "   tint ................. the weather's colour on the map ground, the sky and the",
+    "                          catch backdrop (iOS tweak v200+). enabled; then per",
+    "                          weather (sunny, clear, ...) ground (map) / sky / catch = [colour,",
+    "                          amount 0..1, light]: amount 0 = the game's picture,",
+    "                          light = brightness (1 = as the game drew it)",
+    "                          night_amount / night_light scale every tint after dark;",
+    "                          night_dark {weather: 0.2..1} dims the night light",
     "",
     "avatar:  (what your trainer wears)",
     "   choose_in_game ....... true = the game's own dress-up screen opens the",
@@ -818,8 +895,36 @@ _lock = threading.Lock()
 _cache = {"mtime": None, "data": None, "checked": 0.0}
 
 
+# The numbers from the "Pogo in 2016" research (2026-11-14). A settings.json written
+# before then gets these once (progression.values_2016 marks it done); after that
+# they are ordinary settings again.
+VALUES_2016 = {
+    "catching": ["formula_2016", "xp_nice_throw", "xp_great_throw", "xp_excellent_throw", "xp_curveball",
+                 "xp_new_species"],
+    "gyms": ["max_defenders", "defender_bonus_coins", "defender_bonus_stardust",
+             "defender_bonus_max_gyms", "defender_bonus_cooldown_hours"],
+    "eggs": ["hatch_xp_by_km"],
+    "battles": ["train_xp_2016", "battle_xp", "gym_win_xp"],
+    "anticheat": ["spin_max_mph", "catch_max_mph", "walk_max_mph"],
+    "boosts": ["incense_minutes", "incense_spawn_seconds", "incense_walk_m",
+               "incense_still_seconds", "lure_minutes", "lure_pokemon_seconds", "lure_stacks"],
+    "daily": ["catch_xp", "catch_dust", "catch7_xp", "catch7_dust", "spin_xp", "spin_dust",
+              "spin7_xp", "spin7_dust"],
+}
+
+
 def _merged(user):
     out = {k: dict(v) for k, v in DEFAULTS.items()}
+    if isinstance(user, dict) and user and not (user.get("progression") or {}).get("values_2016"):
+        user = {k: (dict(v) if isinstance(v, dict) else v) for k, v in user.items()}
+        for section, keys in VALUES_2016.items():
+            sec = user.get(section)
+            if isinstance(sec, dict):
+                for k in keys:
+                    sec.pop(k, None)        # back to the (2016) default
+        user.setdefault("progression", {})
+        if isinstance(user["progression"], dict):
+            user["progression"]["values_2016"] = True
     for section, vals in (user or {}).items():
         if section.startswith("_") or section not in out or not isinstance(vals, dict):
             continue

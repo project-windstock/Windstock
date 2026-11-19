@@ -104,6 +104,7 @@ PRESETS = {
                          "xp_bonus": 1.5, "xp_bonus_label": "1.5x XP",
                          "candy_bonus": 1.5, "candy_bonus_label": "1.5x Candy",
                          "boost_species": HALLOWEEN_SPECIES, "boost_mult": 4,
+                         "boost_share": 0.3,
                          "boost_label": "Dark&Shadow", "boost_icon": "ghost",
                          "theme": "halloween", "theme_look": False},
     "Halloween Finale": {"event_name": "Halloween Finale", "species_mode": "all",
@@ -112,6 +113,7 @@ PRESETS = {
                          "candy_bonus": 2, "candy_bonus_label": "2x Candy",
                          "shiny_bonus": 2, "shiny_bonus_label": "2x Shiny",
                          "boost_species": HALLOWEEN_SPECIES, "boost_mult": 4,
+                         "boost_share": 0.45,
                          "boost_label": "Dark&Shadow", "boost_icon": "ghost",
                          "theme": "halloween", "theme_look": True},
 }
@@ -356,7 +358,14 @@ def save(cfg):
 
 def apply_preset(name):
     p = PRESETS.get(name)
-    return save(p) if p else None
+    if not p:
+        return None
+    p = dict(p)
+    # a preset with an XP bonus and no end of its own runs until switched off: an old
+    # hand-set xp_bonus_until that has passed would otherwise switch its bonus straight off
+    if _mult(p.get("xp_bonus")) > 1:
+        p.setdefault("xp_bonus_until", "")
+    return save(p)
 
 
 def _hhmm(v, default):
