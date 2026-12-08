@@ -114,7 +114,7 @@ for the game, but the connection goes to the public server through an encrypted 
 - Launcher news and problem reports go through `/api/news` and `/api/report` on the site.
 - PokéStop nominations: a player nominates a stop on the website, an admin approves it, and it appears
   in the game with a default picture.
-  `/trade` (paused). Self-updating cards.
+  `/link`, and `/trade` (paused). Self-updating cards.
 
 ---
 
@@ -382,11 +382,11 @@ as on iOS.
 ## Trade Pokémon on Discord (2026-10-03, server + website + Windbot) (WHATS-NEW.md)
 The 0.35 game has no trade screen, so trades happen in the Windstock Discord:
 
-1. Make your account at windstock.org with **Continue with Discord**. That links Discord by itself;
-   there is no link command or code.
-2. `/trade trainer:@friend give:<your Pokémon> get:<theirs>`. Both lists fill in as you type.
+1. On your profile page (windstock.org/account.html), **Trade on Discord → Get a link code**.
+2. In Discord, type `/link CODE`. You're linked (`/unlink` undoes it).
+3. `/trade trainer:@friend give:<your Pokémon> get:<theirs>`. Both lists fill in as you type.
    Your friend gets pinged with **Accept** / **Decline** buttons (the offer lasts 30 minutes).
-3. Accepted: the two Pokémon swap boxes, keeping their IVs, moves, size and shine. They show
+4. Accepted: the two Pokémon swap boxes, keeping their IVs, moves, size and shine. They show
    up in each game on its next refresh.
 
 Rules (`trading` settings): 100 stardust each, 20,000 if either Pokémon is shiny or

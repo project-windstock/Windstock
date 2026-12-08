@@ -1328,15 +1328,6 @@ def _site_login(email, password, ip):
         if p.PW != siteaccounts.PW_MARK:
             p.PW = siteaccounts.PW_MARK
             p.save()
-        if not p.CODENAME:
-            # No name picked in game yet: use the website's game username (or the
-            # one typed at login), never the "ws" + 8 hex storage handle.
-            picked = siteaccounts.NAMES.get(handle) or (
-                "" if "@" in email or siteaccounts.HANDLE_RE.match(email) else email)
-            if picked:
-                with _lock:
-                    p.CODENAME = picked[:60]
-                p.save()
         why = _phone_gate(p)
         if why:
             return False, why, handle

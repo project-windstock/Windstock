@@ -37,11 +37,6 @@ TEXT_IV = bytes.fromhex("03d9f1a7ec5a305a211f078d0900236a")
 ART = os.path.join(HERE, "..", "server071", "raid_art", "remote_raid_pass.png")
 HELPER_ART = os.path.join(HERE, "..", "server071", "raid_art", "raid_helper.png")
 HELPER_ITEM = 1403
-# The profile menu's FRIENDS button icon (WSResearch071.mm finds the sprite by this name). Sprite.Create
-# at runtime fails on 0.67, so it is baked here and kept loaded via an unused ItemSpriteLookup slot.
-FRIENDS_ART = os.path.join(HERE, "..", "server071", "friends_art", "ic_friends.png")
-FRIENDS_SPRITE = "WS_ic_friends"
-FRIENDS_SLOT = 9901
 HELPER_DESC = "A Helper is a trainer who joins your next Raid Battle and fights with you."
 
 DESC = "A Remote Raid Pass lets you join a Raid Battle from far away."
@@ -53,10 +48,6 @@ TABLES = {                      # table -> {key: English}; English goes in every
         "remoteraidpass.1_description": DESC,
         "raidhelper.1_title": "Helper",
         "raidhelper.1_description": HELPER_DESC,
-        # I18n.ItemName has no case for ITEM_LEGENDARY_RAID_TICKET, so award bubbles ask for
-        # the fallback key; Helper is the only item we give out that 0.67 doesn't name.
-        "item_unknown_name": "Helper",
-        "item_unknown_desc": HELPER_DESC,
     },
     "gymsv2": {                 # the bag, the raid screen and the pass confirmation read these
         "item_paid_raid_ticket_name": "Remote Raid Pass",
@@ -134,67 +125,6 @@ def _new_object(sf, template, data_dict):
     return obj
 
 
-def _friends_glyph(size=256):
-    """Two trainers as a bold white outline filling most of the square -- the same weight as the
-    profile menu's white Style/Journal glyphs (the green 0.35 art was faint on the green circle)."""
-    from PIL import ImageDraw
-    ss = 4
-    big = size * ss
-    u = big / 64.0
-    w = int(4.5 * u)                                     # stroke ~18 px at 256
-    m = Image.new("L", (big, big), 0)
-    d = ImageDraw.Draw(m)
-
-    def person(cx, hy, hr, bw, top, bottom, knock=False):
-        if knock:                                       # clear what's behind the front trainer
-            d.ellipse((cx - hr - w, hy - hr - w, cx + hr + w, hy + hr + w), fill=0)
-            d.rounded_rectangle((cx - bw / 2 - w, top - w, cx + bw / 2 + w, bottom + bw), radius=bw / 2 + w, fill=0)
-        d.ellipse((cx - hr, hy - hr, cx + hr, hy + hr), outline=255, width=w)
-        d.rounded_rectangle((cx - bw / 2, top, cx + bw / 2, bottom + bw / 2), radius=bw / 2, outline=255, width=w)
-
-    person(42 * u, 19 * u, 7.5 * u, 22 * u, 31 * u, 50 * u)
-    person(25 * u, 25 * u, 9 * u, 30 * u, 39 * u, 50 * u, knock=True)
-    d.rectangle((0, 52 * u, big, big), fill=0)          # flat feet
-    m = m.resize((size, size), Image.LANCZOS)
-    out = Image.new("RGBA", (size, size), (255, 255, 255, 0))
-    out.putalpha(m)
-    return out
-
-
-def _square_sprite(sf, by_name, tex_tpl, spr_tpl, name, img):
-    """Texture2D + Sprite `name` (clones of Item_1402's, made once) holding img as a full 256x256 quad.
-    The clone inherits the pass's TIGHT mesh + textureRect (a 237x160 band), which cropped round art."""
-    tex_obj = by_name.get(("Texture2D", name))
-    if tex_obj is None:
-        tt = tex_tpl.read_typetree()
-        tt["m_Name"] = name
-        tex_obj = _new_object(sf, tex_tpl, tt)
-    tex = tex_obj.read()
-    tex.m_Name = name                              # read() of a fresh clone shows the template's
-    if img.size != (tex.m_Width, tex.m_Height):
-        img = img.resize((tex.m_Width, tex.m_Height), Image.LANCZOS)
-    tex.image = img
-    tex.save()
-    spr_obj = by_name.get(("Sprite", name))
-    if spr_obj is None:
-        sp = spr_tpl.read_typetree()
-        sp["m_Name"] = name
-        sp["m_RD"]["texture"] = {"m_FileID": 0, "m_PathID": tex_obj.path_id}
-        spr_obj = _new_object(sf, spr_tpl, sp)
-    sp = spr_obj.read_typetree()
-    sp["m_Name"] = name                            # a fresh clone may read back as the template
-    sp["m_RD"]["texture"] = {"m_FileID": 0, "m_PathID": tex_obj.path_id}
-    rd = sp["m_RD"]
-    q = 1.28                                       # 128 px / 100 pixels-per-unit
-    rd["vertices"] = [{"pos": {"x": x, "y": y, "z": 0.0}} for x, y in ((-q, -q), (q, -q), (q, q), (-q, q))]
-    rd["indices"] = [0, 1, 2, 0, 2, 3]
-    rd["textureRect"] = {"x": 0.0, "y": 0.0, "width": 256.0, "height": 256.0}
-    rd["textureRectOffset"] = {"x": 0.0, "y": 0.0}
-    sp["m_RD"] = rd
-    spr_obj.save_typetree(sp)
-    return spr_obj
-
-
 def patch_helper(env):
     """Item_1403 picture (new Texture2D + Sprite, cloned from Item_1402's) and ItemSpriteLookup:
     sprites[1403] -> it; iapSprites raidhelper(.1) -> it, remoteraidpass(.1) -> Item_1402."""
@@ -203,11 +133,27 @@ def patch_helper(env):
     for o in sf.objects.values():
         if o.type.name in ("Texture2D", "Sprite"):
             n = o.peek_name()
-            if n in ("Item_1402", "Item_1403", FRIENDS_SPRITE):
+            if n in ("Item_1402", "Item_1403"):
                 by_name[(o.type.name, n)] = o
     tex_tpl, spr_tpl = by_name[("Texture2D", "Item_1402")], by_name[("Sprite", "Item_1402")]
-    spr_obj = _square_sprite(sf, by_name, tex_tpl, spr_tpl, "Item_1403", Image.open(HELPER_ART).convert("RGBA"))
-    friends_obj = _square_sprite(sf, by_name, tex_tpl, spr_tpl, FRIENDS_SPRITE, _friends_glyph())
+    img = Image.open(HELPER_ART).convert("RGBA")
+    tex_obj = by_name.get(("Texture2D", "Item_1403"))
+    if tex_obj is None:
+        tt = tex_tpl.read_typetree()
+        tt["m_Name"] = "Item_1403"
+        tex_obj = _new_object(sf, tex_tpl, tt)
+    tex = tex_obj.read()
+    tex.m_Name = "Item_1403"                       # read() of a fresh clone shows the template's
+    if img.size != (tex.m_Width, tex.m_Height):
+        img = img.resize((tex.m_Width, tex.m_Height), Image.LANCZOS)
+    tex.image = img
+    tex.save()
+    spr_obj = by_name.get(("Sprite", "Item_1403"))
+    if spr_obj is None:
+        sp = spr_tpl.read_typetree()
+        sp["m_Name"] = "Item_1403"
+        sp["m_RD"]["texture"] = {"m_FileID": 0, "m_PathID": tex_obj.path_id}
+        spr_obj = _new_object(sf, spr_tpl, sp)
     # ItemSpriteLookup: the MonoBehaviour whose sprites[] has {1402, Item_1402}
     key = struct.pack("<iiq", 1402, 0, spr_tpl.path_id)
     lookup = next((o for o in sf.objects.values()
@@ -222,8 +168,7 @@ def patch_helper(env):
     n = struct.unpack_from("<i", raw, off)[0]
     entries = [struct.unpack_from("<iiq", raw, off + 4 + 16 * k) for k in range(n)]
     off += 4 + 16 * n
-    entries = [e for e in entries if e[0] not in (HELPER_ITEM, FRIENDS_SLOT)] + \
-        [(HELPER_ITEM, 0, spr_obj.path_id), (FRIENDS_SLOT, 0, friends_obj.path_id)]
+    entries = [e for e in entries if e[0] != HELPER_ITEM] + [(HELPER_ITEM, 0, spr_obj.path_id)]
     block = struct.pack("<i", len(entries)) + b"".join(struct.pack("<iiq", *e) for e in entries)
     raw = raw[:sprites_at] + block + raw[off:]
     off = sprites_at + len(block)

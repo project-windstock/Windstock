@@ -20,9 +20,8 @@ Several can cover the same ground -- Geofabrik extracts overlap at borders,
 and a downloaded country can repeat a bundled one -- so fort results are
 de-duplicated by fort id, which is deterministic from the OSM object.
 
-Only used when pois/biomes have no JSON file. A desktop that still has the old
-osm_forts.json / osm_biomes.json converts them into world/desktop-osm.sqlite on
-start (worldbuild.migrate_legacy), and poidownload writes one pack per region.
+Only used when pois/biomes have no JSON file; the desktop keeps its JSON,
+which poidownload writes and pois hot-reloads.
 
 Opened `immutable=1`: the bundle is read-only, and without it SQLite tries to
 create lock and journal files beside the database and fails. That also means
@@ -42,9 +41,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _local = threading.local()
 _meta_lock = threading.Lock()
 _meta_cache = {}                 # (path, mtime) -> {key: value}
-_reg_lock = threading.Lock()
-_all_conns = []                  # (path, connection) of every thread, for release()
-_gen = {}                        # path -> bump to invalidate cached connections
 
 
 def _dirs():
@@ -78,41 +74,19 @@ def _conn(p):
     conns = getattr(_local, "conns", None)
     if conns is None:
         conns = _local.conns = {}
-    key = (p, _mtime(p), _gen.get(p, 0))
+    key = (p, _mtime(p))
     c = conns.get(key)
     if c is None:
         # a replaced or deleted pack leaves a stale connection behind; drop it
         for k in [k for k in conns if k[0] == p]:
-            old = conns.pop(k)
-            with _reg_lock:
-                _all_conns[:] = [(q, x) for q, x in _all_conns if x is not old]
             try:
-                old.close()
+                conns.pop(k).close()
             except sqlite3.Error:
                 pass
         c = sqlite3.connect(f"file:{pathname2url(p)}?mode=ro&immutable=1",
                             uri=True, check_same_thread=False)
         conns[key] = c
-        with _reg_lock:
-            _all_conns.append((p, c))
     return c
-
-
-def release(p):
-    """Close every thread's connection to pack `p`. A pack is replaced or
-    deleted by poidownload / worldbuild; on Windows an open SQLite file cannot be
-    replaced or removed, so they call this first. A query racing the close gets a
-    sqlite3 error, which every reader here already skips; the next call opens a
-    fresh connection (the generation bump stops a closed one being reused)."""
-    with _reg_lock:
-        _gen[p] = _gen.get(p, 0) + 1
-        mine = [c for q, c in _all_conns if q == p]
-        _all_conns[:] = [(q, c) for q, c in _all_conns if q != p]
-    for c in mine:
-        try:
-            c.close()
-        except sqlite3.Error:
-            pass
 
 
 def _mtime(p):
