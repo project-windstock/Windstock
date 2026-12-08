@@ -24,7 +24,7 @@ fi
 # the website's GAME_KEY. Copied over once, if the website on this box has one.
 SITE_ENV=/opt/windstock-site/.env
 if ! grep -q '^SITE_GAME_KEY=' /etc/windbot.env && [ -f "$SITE_ENV" ]; then
-  KEY="$(grep '^GAME_KEY=' "$SITE_ENV" | tail -1 | cut -d= -f2-)"
+  KEY="$(grep -E '^(SITE_)?GAME_KEY=' "$SITE_ENV" | tail -1 | cut -d= -f2-)"
   if [ -n "$KEY" ]; then
     echo "SITE_GAME_KEY=$KEY" >> /etc/windbot.env
     echo "==> trading switched on (SITE_GAME_KEY from the website)"

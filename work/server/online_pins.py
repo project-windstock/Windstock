@@ -11,7 +11,7 @@ somebody in the middle could lie; a server listed here does not have it.
 
 BUILTIN = {
     # The public Windstock server.
-    "2.29.24.78:8888": """\
+    "129.121.177.143:8888": """\
 -----BEGIN CERTIFICATE-----
 MIIDTzCCAjegAwIBAgIJAP4u6sBoHI9wMA0GCSqGSIb3DQEBCwUAMEUxCzAJBgNV
 BAYTAlVTMRwwGgYDVQQKDBNQb0dPIFByaXZhdGUgU2VydmVyMRgwFgYDVQQDDA9Q

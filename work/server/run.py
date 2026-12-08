@@ -287,13 +287,18 @@ def main(ui_stream=None):
     except Exception as e:
         print(f"!! website logins unavailable: {e}")
 
-    # Load the big map files now, not inside the first player's map refresh:
-    # osm_forts.json + osm_biomes.json took ~5-7 s to parse and index, and the
-    # first GET_MAP_OBJECTS after every restart sat through all of it (holding
-    # the fort lock, so everyone else's map waited too).
+    # Open the map data now, not inside the first player's map refresh. An old
+    # osm_forts.json / osm_biomes.json is converted into a SQLite world pack
+    # first (one-off, a minute or two, RAM freed afterwards); until it finishes
+    # the JSON path keeps serving.
     def warm_map():
         t0 = time.time()
         try:
+            try:
+                import worldbuild
+                worldbuild.migrate_legacy()
+            except Exception as e:
+                print(f"  [map] legacy conversion skipped: {e}", flush=True)
             import pois
             import biomes
             import settings as _s
@@ -301,7 +306,8 @@ def main(ui_stream=None):
                 pois.forts_by_cell()
             biomes._load_terrain()
             biomes._load_cells()
-            pois._freeze()          # keep the GC off these ~1M never-changing objects
+            if os.path.exists(pois.POIS_FILE):   # only the JSON path holds big objects
+                pois._freeze()      # keep the GC off these ~1M never-changing objects
             print(f"  [map] forts and biomes loaded in {time.time() - t0:.1f} s", flush=True)
         except Exception as e:
             print(f"  [map] preload failed (loads on first map request instead): {e}",

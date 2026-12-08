@@ -15,6 +15,7 @@ Tweak API (game host, trainer recognised by phone IP, like the raid/shiny screen
   GET  /research/state               -> the three tabs, ready to draw
   POST /research/claim {kind, ...}   -> grants the reward, returns the new state
   POST /research/goal_claim {id, rewards} -> a community goal's reward, once per goal
+  POST /research/encounter {id}       -> re-open a waiting reward encounter (never on the map)
   GET  /research/art/<file>.png      -> official research art (research_art/)
   GET  /research/pokemon/<n>.png     -> Pokemon icon (fetched once from PokeMiners, cached)
   GET  /research/font/<file>.ttf     -> the game's Lato, so the screens match the game
@@ -35,6 +36,7 @@ except Exception:
     DATA = os.path.join(HERE, "data")
 CONFIG_FILE = os.path.join(DATA, "research.json")
 PROGRESS_DIR = os.path.join(DATA, "research_progress")
+PENDING_DIR = os.path.join(DATA, "research_pending")   # reward encounters not caught yet
 ART_DIR = os.path.join(HERE, "research_art")
 POKEMON_ICON_URL = ("https://raw.githubusercontent.com/PokeMiners/pogo_assets/master/"
                     "Images/Pokemon/pokemon_icon_{:03d}_00.png")
@@ -605,6 +607,7 @@ def state(user):
                          for t in s["tasks"]) or
                      any(s["can_claim_step"] for g in tabs.values() for s in g))
         return {"today": {"tasks": today, "breakthrough": stamps},
+                "encounters": pending_view(user),
                 "special": tabs["special"], "timed": tabs["timed"],
                 "claimable": claimable, "level": _level(user), "server_ms": now}
 
@@ -636,16 +639,20 @@ def _grant(user, r, log=None):
         view = reward_view({"kind": "encounter", "species": [pid]})
         view["pokemon_id"] = pid
         view["cp"] = cp
-        if _store_pokemon(pid, cp):
-            view["stored"] = True
-        else:
-            # No room in storage: it waits at the trainer's feet instead, as before.
-            eid = _place_encounter(user, pid, cp)
-            view["placed"] = bool(eid)
-            if eid:
-                # The phone finds this Pokemon on the map by its id and starts the
-                # encounter. A string: a 64-bit id loses digits as a JSON number.
-                view["encounter_id"] = str(eid)
+        # Reward encounter like a raid's bonus catch: the phone goes straight into the
+        # game's own catch screen. It never waits on the map -- until it is caught it
+        # waits in Research ("encounters" in state()), and only that re-opens it.
+        entry = {"id": "%x" % random.getrandbits(48), "pid": pid, "cp": cp}
+        with _lock:
+            lst = _load_pending(user)
+            lst.append(entry)
+            _save_pending(user, lst)
+        view["pending_id"] = entry["id"]
+        eid = _arm(user, entry)
+        if eid:
+            # A string: a 64-bit id loses digits as a JSON number.
+            view["encounter_id"] = str(eid)
+            raid_view(view, eid, pid, cp)
     if log:
         log(f"[research] {user} got {view['name']} {view.get('label', '')}".rstrip())
     return view
@@ -665,8 +672,8 @@ def _store_pokemon(pid, cp):
     return True
 
 
-def _place_encounter(user, pid, cp):
-    """The reward Pokemon appears at the trainer's feet (only for them) for 30 minutes.
+def _place_encounter(user, pid, cp, ttl_ms=30 * 60 * 1000, on_map=True, uid=None):
+    """The reward Pokemon appears at the trainer's feet (only for them) for ttl_ms.
     Returns its encounter id, or 0 when there is nowhere to put it."""
     import world
     import protocol as P
@@ -679,13 +686,151 @@ def _place_encounter(user, pid, cp):
         uh = (uh * 31 + ord(ch)) & 0xFFFFFFFF
     eid = (now ^ (uh << 20) ^ (pid << 40) ^ 0x2E5EA2C4) & ((1 << 62) - 1)
     lat, lng = loc[0] + 0.00002, loc[1] + 0.00001
-    expires = now + 30 * 60 * 1000
+    expires = now + ttl_ms
     sid = P._hex_id((eid, "research"), 11)
     world.remember_spawn(eid, pid, lat, lng, cp, sid, expires)
-    world.add_bonus_spawn(user, eid, pid, cp, lat, lng, expires)
+    if on_map:
+        world.add_bonus_spawn(user, eid, pid, cp, lat, lng, expires)
     # The encounter and the catch use this uid, so its IVs clear the research floor.
-    world.reserve_encounter_uid(eid, world.research_uid())
+    world.reserve_encounter_uid(eid, uid or world.research_uid())
     return eid
+
+
+# ------------------------------------------------- reward encounters (hidden)
+# A reward Pokemon is handed to the game as a one-trainer map Pokemon only for as long
+# as the phone needs to open its catch screen on it (ARM_MS), and is taken off the map
+# the moment the game asks to ENCOUNTER it -- so it never sits on the map to be tapped.
+# It can't flee. Run from it and it waits in Research until it is caught.
+ARM_MS = 2 * 60 * 1000
+_ARMED = {}              # encounter id -> (user, pending id)
+
+
+def _pending_file(user):
+    return os.path.join(PENDING_DIR, _safe(user) + ".json")
+
+
+def _load_pending(user):
+    try:
+        with open(_pending_file(user), encoding="utf-8") as fh:
+            lst = json.load(fh)
+        return [e for e in lst if isinstance(e, dict) and e.get("id")] if isinstance(lst, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_pending(user, lst):
+    os.makedirs(PENDING_DIR, exist_ok=True)
+    _write_json(_pending_file(user), lst[-30:])
+
+
+def _arm(user, entry):
+    """Put this waiting reward in front of the trainer for ARM_MS; its encounter id."""
+    import world
+    with _lock:
+        for eid, (u, pid_) in list(_ARMED.items()):
+            if u == user and pid_ == entry["id"]:          # a fresh id replaces the old one
+                _ARMED.pop(eid, None)
+                world.drop_bonus_spawn(user, eid)
+    # 0.71: never on the map -- the phone builds a raid-style encounter from raid_proto
+    # (raid_view), the way a won raid's catch is built, and catches it with Poke Balls.
+    import world
+    if not entry.get("uid"):
+        # One IV roll per reward: every re-open of it is the same individual
+        entry["uid"] = world.research_uid()
+        with _lock:
+            lst = _load_pending(user)
+            for e in lst:
+                if e["id"] == entry["id"]:
+                    e["uid"] = entry["uid"]
+            _save_pending(user, lst)
+    eid = _place_encounter(user, int(entry["pid"]), int(entry["cp"]), ARM_MS,
+                           on_map=not raid_style(), uid=int(entry["uid"]))
+    if eid:
+        with _lock:
+            _ARMED[eid] = (user, entry["id"])
+    return eid
+
+
+def raid_style():
+    """True on the 0.71 server: reward encounters open like a raid's catch, off the map."""
+    try:
+        import raid071  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def raid_view(view, eid, pid, cp):
+    """Add RaidEncounterProto { pokemon=1, encounterId=2, spawnpointId=3,
+    captureProbabilities=4, throwsRemaining=5, raidLevel=6, fortId=7 } (base64) for the
+    0.67 client: opened the way a won raid's catch is, then played with normal Poke Balls."""
+    if not (eid and raid_style()):
+        return
+    import base64
+    import pb
+    import protocol as P
+    import world
+    balls = max(1, int(_cfg_get("research", "raid_balls", 10) or 10))
+    # The phone opens it as a raid catch and then turns the raid flag off, so it is thrown at
+    # with the trainer's own Poke Balls: no Premier Balls are handed out for it.
+    sp = world.get_spawn(eid) or {}
+    msg = (pb.Writer().message(1, P.build_pokemon_data(pid, eid, cp)).uint(2, eid)
+           .string(3, str(sp.get("spawn_id") or "research"))
+           .message(4, P.build_capture_probability(pid, cp)).int_(5, balls).uint(6, 1)
+           .string(7, "research").to_bytes())
+    view["raid_proto"] = base64.b64encode(msg).decode("ascii")
+    view["raid_balls"] = balls
+
+
+def is_reward(eid):
+    return eid in _ARMED
+
+
+def reward_seen(user, eid):
+    """The game opened its catch screen on it: off the map, so it can't be tapped there."""
+    if eid in _ARMED:
+        import world
+        world.drop_bonus_spawn(user, eid)
+
+
+def reward_caught(user, eid):
+    hit = _ARMED.pop(eid, None)
+    if not hit:
+        return
+    with _lock:
+        lst = _load_pending(hit[0])
+        _save_pending(hit[0], [e for e in lst if e["id"] != hit[1]])
+
+
+def pending_view(user):
+    out = []
+    for e in _load_pending(user):
+        v = reward_view({"kind": "encounter", "species": [int(e["pid"])]})
+        v.update({"id": e["id"], "pokemon_id": int(e["pid"]), "cp": int(e["cp"])})
+        out.append(v)
+    return out
+
+
+def reopen(user, data, log=None):
+    pid_ = str(data.get("id", ""))
+    import world
+    world.use(user)
+    e = next((x for x in _load_pending(user) if x["id"] == pid_), None)
+    if not e:
+        out = state(user)
+        out["error"] = "not found"
+        return out
+    view = reward_view({"kind": "encounter", "species": [int(e["pid"])]})
+    view.update({"pokemon_id": int(e["pid"]), "cp": int(e["cp"]), "pending_id": e["id"]})
+    eid = _arm(user, e)
+    if eid:
+        view["encounter_id"] = str(eid)
+        raid_view(view, eid, int(e["pid"]), int(e["cp"]))
+    if log:
+        log(f"[research] {user} re-opened {view['name']}" + ("" if eid else " (no location yet)"))
+    out = state(user)
+    out["granted"] = [view]
+    return out
 
 
 def claim(user, data, log=None):
@@ -1160,6 +1305,12 @@ def handle(method, path, query, headers, body, log, ip=None):
         except (ValueError, UnicodeDecodeError):
             data = {}
         return _json(claim(user, data, log))
+    if rest == "encounter" and method == "POST":
+        try:
+            data = json.loads((body or b"{}").decode("utf-8")) or {}
+        except (ValueError, UnicodeDecodeError):
+            data = {}
+        return _json(reopen(user, data if isinstance(data, dict) else {}, log))
     if rest == "goal_claim" and method == "POST":
         try:
             data = json.loads((body or b"{}").decode("utf-8")) or {}

@@ -26,6 +26,7 @@ or claimed by name -- only through the website's check.
 """
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -142,6 +143,12 @@ def _call(path, payload=None):
         return 0, {}
 
 
+# handle -> the game username the website profile picked (from the last login),
+# so a trainer who skips name selection isn't shown as "ws" + 8 hex digits.
+NAMES = {}
+HANDLE_RE = re.compile(r"^ws[0-9a-f]{8}$", re.I)
+
+
 def check(email, password, ip):
     """(handle, None) when the website knows this email and password, else
     (None, why) with why one of world.login_message()'s reasons."""
@@ -149,6 +156,9 @@ def check(email, password, ip):
                          {"email": email, "password": password, "ip": ip or ""})
     handle = str(body.get("handle") or "")
     if status == 200 and handle:
+        name = str(body.get("name") or "").strip()
+        if name:
+            NAMES[handle] = name
         return handle, None
     if status == 404:
         return None, "not registered"

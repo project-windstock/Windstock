@@ -1,8 +1,10 @@
 """
 OSM-sourced PokeStops / Gyms.
 
-Loads data/osm_forts.json (produced by tools/fetch_osm_pois.py from OpenStreetMap)
-and hands the map builder real businesses/parks/churches/etc. as forts. Because
+Reads the OSM forts from the SQLite world packs in data/world (worlddb.py), one
+indexed lookup per level-15 cell. A legacy data/osm_forts.json, if one is still
+there, is converted into a pack on start (worldbuild.migrate_legacy) and only
+read directly while that conversion has not happened. Hands the map builder real businesses/parks/churches/etc. as forts. Because
 they sit on actual buildings they are off the road and close enough to spin --
 unlike the procedural cell-centre forts, which can land in the middle of a road.
 
@@ -11,10 +13,9 @@ plus "park": True on the ones that are parks (see is_park).
 
 Which forts are gyms is decided HERE, per level-15 cell, not by the importer:
 each cell gets one gym per gyms.stops_per_gym stops, parks first -- the real game
-puts its gyms in parks. Doing it at read time means the existing osm_forts.json
-and the phone's world packs follow the setting without being rebuilt.
-Hot-reloaded by mtime, so re-running the fetch tool takes effect on the next map
-refresh with no restart.
+puts its gyms in parks. Doing it at read time means the packs follow the setting without being rebuilt.
+A pack added, replaced or removed (poidownload) is picked up on the next map
+request, no restart.
 """
 import hashlib
 import json
@@ -201,20 +202,35 @@ _db_view = {"key": None, "view": None}
 
 
 def _use_db():
-    """The JSON file wins when it exists (the desktop: poidownload writes it and
-    this hot-reloads it). Without it -- the phone -- fall back to the cell-indexed
-    world.sqlite, which answers per cell instead of holding 1.1M forts in RAM."""
+    """A legacy JSON file still wins while it exists (migrate_legacy converts it
+    into a pack and renames it, so this is a short-lived state). Otherwise the
+    cell-indexed world packs answer per cell instead of holding 1.1M forts in
+    RAM -- and the moment the JSON is gone its in-memory copy is dropped."""
     if os.path.exists(POIS_FILE):
         return False
+    _drop_json_cache()
     import worlddb
     return worlddb.path() is not None
 
 
-def forts():
-    """Every OSM fort, or [] if there's no file yet. Cheap: only re-reads the file
-    when its mtime changes.
+def _drop_json_cache():
+    """Free the JSON-sourced forts / by_cell index / balanced view once the file
+    has been converted away, so the RAM really goes back (the cache is otherwise
+    kept until the next _refresh, which never comes without a file)."""
+    if _cache["mtime"] is None and _cache["by_cell"] is None and not _cache["forts"]:
+        return
+    with _lock:
+        _cache["mtime"], _cache["forts"] = None, []
+        _cache["by_cell"], _cache["view"] = None, None
+    import gc
+    gc.collect()
 
-    With only world.sqlite this materialises the whole table -- ~1 GB -- so
+
+def forts():
+    """Every OSM fort, or [] if there's no data yet. With a legacy JSON: cheap,
+    only re-reads the file when its mtime changes.
+
+    With packs this materialises the whole table -- ~1 GB -- so
     nothing on a hot path may call it. Use forts_by_cell() or near()."""
     if _use_db():
         import worlddb
@@ -278,11 +294,12 @@ def forts_by_cell():
     Uses the "cell" precomputed by the grab tools; for an older file without it, the
     ids are computed here once and cached (still O(N) once, not per request).
 
-    With world.sqlite instead of the JSON, returns a lazy stand-in whose .get()
+    With world packs instead of the JSON, returns a lazy stand-in whose .get()
     is one indexed query -- the only way callers use this."""
     if _use_db():
         import worlddb
-        key = (tuple(worlddb.paths()), _stops_per_gym(), _density(), _parks_key())
+        key = (tuple((p, worlddb._mtime(p)) for p in worlddb.paths()),
+               _stops_per_gym(), _density(), _parks_key())
         with _lock:
             if _db_view["key"] != key:
                 _db_view["key"] = key

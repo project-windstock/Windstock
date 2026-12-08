@@ -677,6 +677,8 @@ def _build_returns(reqs, username, log):
         elif rtype == P.RT.ENCOUNTER:
             eid = P.parse_encounter(msg)
             returns.append(P.build_encounter_response(eid, int(time.time() * 1000)))
+            import research as _rs
+            _rs.reward_seen(username, eid)          # research reward: never left on the map
             import world
             s = world.get_spawn(eid)
             if s:

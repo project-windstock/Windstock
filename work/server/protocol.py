@@ -344,6 +344,8 @@ def player_name(username):
         name = world.codename() or username
     except Exception:
         pass
+    if _re.match(r"^ws[0-9a-f]{8}$", name or "", _re.I):
+        name = "Trainer"            # a website storage handle is never shown
     return colortags.trainer(name or "Trainer")
 
 
@@ -2548,7 +2550,8 @@ def build_catch_pokemon_response(encounter_id, pokeball, hit, now_ms,
             _r = encounter_rates(s["pokemon_id"])
             if _r and _r[1] > 0:
                 flee = _r[1]
-        if rnd.random() < flee:
+        import research as _rs
+        if rnd.random() < flee and not _rs.is_reward(encounter_id):    # research rewards stay
             world.remove_spawn(encounter_id)              # gone for good
             world.mark_despawned(encounter_id, max(_window(now_ms)[1], int(s.get("expires_ms", 0) or 0)))
             return pb.Writer().uint(1, 3).double(2, miss).to_bytes()   # CATCH_FLEE
@@ -2582,6 +2585,11 @@ def build_catch_pokemon_response(encounter_id, pokeball, hit, now_ms,
                   night=is_night_owl_catch(now_ms, s["lng"]))
     world.remove_spawn(encounter_id)                      # it's ours now; clear the map
     world.drop_bonus_spawn(world.current().username, encounter_id)
+    try:
+        import research as _rs
+        _rs.reward_caught(world.current().username, encounter_id)   # no longer waiting in Research
+    except Exception:
+        pass
     # ...and keep it gone. Spawns are regenerated deterministically per window, so
     # without this the next GET_MAP_OBJECTS would put it right back on the map.
     world.mark_despawned(encounter_id, max(_window(now_ms)[1], int(s.get("expires_ms", 0) or 0)))
