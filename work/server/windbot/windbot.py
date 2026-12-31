@@ -39,6 +39,7 @@ The game server is asked over loopback (/windstock/players and
     GROQ_API_KEY    Groq key (free tier): @WindBot answers questions. Used before Gemini.
     GROQ_MODEL      which Groq model answers          (openai/gpt-oss-120b)
     GROQ_VISION_MODEL  the one for screenshots          (qwen/qwen3.8-27b)
+    BANTER_MODEL    Groq model for swearing replies   (allam-2-7b; canned lines if Groq fails)
     GEMINI_API_KEY  Google AI Studio key, the other way to answer (neither = help card)
     GEMINI_MODEL    which Gemini model answers   (gemini-2.5-flash-lite)
     WINDBOT_WATCH_CHAT  1 = read every message for swearing (switch on Message Content Intent first)
@@ -1764,6 +1765,23 @@ CUSS_REPLIES = [
     "Not cool. \N{ANGRY FACE} No swearing in Windstock, please.",
     "Excuse me?! \N{POUTING FACE} Let's keep it clean.",
 ]
+BANTER_MODEL = os.environ.get("BANTER_MODEL", "allam-2-7b").strip()
+
+
+async def cuss_banter():
+    """One short playful line from Groq (BANTER_MODEL), or None so a canned line is used."""
+    if not GROQ_API_KEY:
+        return None
+    messages = [
+        {"role": "system", "content": "You are WindBot, the friendly Windstock Discord bot. Someone just swore "
+                                      "in chat. Reply with ONE short, playful line under 20 words asking them to "
+                                      "keep it clean. Never repeat or quote any swear word. Output only the line."},
+        {"role": "user", "content": "Write the reply."},
+    ]
+    text = await groq_chat(BANTER_MODEL, messages)
+    if text and len(text) <= 200 and "\n" not in text:
+        return text
+    return None
 
 
 async def watch_language(message):
@@ -1798,7 +1816,7 @@ async def watch_language(message):
     if now - bot.cuss_replied.get(uid, 0) >= CUSS_REPLY_EVERY:
         bot.cuss_replied[uid] = now
         import random
-        text = random.choice(CUSS_REPLIES) + (" The mods have been told." if told else "")
+        text = (await cuss_banter() or random.choice(CUSS_REPLIES)) + (" The mods have been told." if told else "")
         try:
             await message.reply(text, allowed_mentions=discord.AllowedMentions(replied_user=True, users=False,
                                                                                roles=False, everyone=False))
